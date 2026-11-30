@@ -1,23 +1,28 @@
 //! The only `unsafe` code in the workspace.
 //!
-//! Five system calls, each because rustix 1.1 cannot make it safely:
+//! Six system calls, each because rustix 1.1 cannot make it safely:
 //!
 //! | Call | Why it is here |
 //! |---|---|
 //! | `close_range(first, ~0, CLOSE_RANGE_CLOEXEC)` | not wrapped by rustix |
+//! | `rt_sigprocmask` | rustix wraps it only as an `unsafe` runtime call, and neither std nor any other crate in the tree has a safe one |
 //! | `getsockopt(SO_PEERPIDFD)` | not wrapped by rustix |
 //! | `getsockopt(SO_PEERCRED)` | rustix decodes pid 0 into a `NonZeroI32`: undefined behaviour |
 //! | `ioctl(PIDFD_GET_INFO)` | not wrapped by rustix |
 //! | `execveat(fd, "", AT_EMPTY_PATH)` | rustix wraps it, but as `unsafe` |
 //!
-//! These are the five the broker and the gate are known to need. Two more are
+//! The first five are the ones the broker and the gate were known to need.
+//! `rt_sigprocmask` came with the red-team finding that `sudo` relays a
+//! caller's `SIGTSTP` to the gate: a gate stopped while it holds the audit log's
+//! lock stops every other writer, so the gate and the audit writer hold the
+//! catchable signals, and the gate lets them go again just before `execveat`. Two more are
 //! foreseeable and deliberately not here yet: `fork`, if the gate is built to
 //! outlive the command it runs rather than to exec in place, and a per-
 //! descriptor `fcntl` fallback for kernels before 5.11, if the gate is to run
 //! there. Both are decided with the gate (M2b step 4); either one is a change to
 //! the budget below, reviewed as such.
 //!
-//! **Budget: 6 `unsafe` blocks.** One per call, plus one to take ownership of
+//! **Budget: 7 `unsafe` blocks.** One per call, plus one to take ownership of
 //! the descriptor `SO_PEERPIDFD` returns. Each block holds exactly one unsafe
 //! operation (`clippy::multiple_unsafe_ops_per_block`) and a `SAFETY` comment
 //! (`clippy::undocumented_unsafe_blocks`). There is no `unsafe fn` and no
@@ -38,7 +43,7 @@ use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 
 use libc::{c_char, c_int, c_long, c_uint};
 
-use crate::{OsError, PeerCred, PidfdInfo};
+use crate::{MaskHow, OsError, PeerCred, PidfdInfo, SignalSet};
 
 // The ioctl number encodes the size of the struct it writes, and the kernel
 // writes each field at its own offset. A `PidfdInfo` that differed from the
@@ -111,6 +116,40 @@ pub fn mark_cloexec_from(first: u32) -> Result<(), OsError> {
         )
     };
     check("close_range", rc)
+}
+
+/// The bytes of the kernel's own `sigset_t` on every 64-bit Linux: the size
+/// `rt_sigprocmask` takes, which is not glibc's 128-byte `sigset_t`.
+const KERNEL_SIGSET_BYTES: c_long = 8;
+const _: () = assert!(size_of::<SignalSet>() == 8);
+
+/// `rt_sigprocmask(how, set, old)` on the calling thread, with the kernel's
+/// 64-bit set. Returns the blocked set as it was before. The kernel never
+/// blocks `SIGKILL` or `SIGSTOP`, whatever the set says.
+///
+/// # Errors
+///
+/// The kernel's errno. With these arguments there is none to expect.
+pub fn signal_mask(how: MaskHow, set: SignalSet) -> Result<SignalSet, OsError> {
+    let how = match how {
+        MaskHow::Block => libc::SIG_BLOCK,
+        MaskHow::Set => libc::SIG_SETMASK,
+    };
+    let mut old: SignalSet = 0;
+    // SAFETY: `set` and `old` are live locals of exactly the eight bytes the
+    // size argument states, which is the kernel's `sigset_t` on 64-bit Linux.
+    // The kernel reads `set` and writes only `old`; changing the mask changes
+    // no memory this process owns.
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_rt_sigprocmask,
+            c_long::from(how),
+            &raw const set,
+            &raw mut old,
+            KERNEL_SIGSET_BYTES,
+        )
+    };
+    check("rt_sigprocmask", rc).and(Ok(old))
 }
 
 /// `getsockopt(socket, SOL_SOCKET, SO_PEERPIDFD)`.
@@ -262,7 +301,69 @@ fn null_terminated(strings: &[&CStr]) -> Vec<*const c_char> {
 
 #[cfg(test)]
 mod tests {
-    use crate::{PIDFD_INFO_CGROUPID, PIDFD_INFO_CREDS, PIDFD_INFO_PID};
+    #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
+
+    use crate::{
+        HELD_SIGNALS, MaskHow, PIDFD_INFO_CGROUPID, PIDFD_INFO_CREDS, PIDFD_INFO_PID, SignalSet,
+    };
+
+    fn bit(signal: libc::c_int) -> SignalSet {
+        1 << (signal - 1)
+    }
+
+    #[test]
+    fn the_held_signals_are_the_kernels_numbers() {
+        let named = [
+            libc::SIGHUP,
+            libc::SIGINT,
+            libc::SIGQUIT,
+            libc::SIGUSR1,
+            libc::SIGUSR2,
+            libc::SIGPIPE,
+            libc::SIGALRM,
+            libc::SIGTERM,
+            libc::SIGTSTP,
+            libc::SIGTTIN,
+            libc::SIGTTOU,
+            libc::SIGXFSZ,
+        ];
+        assert_eq!(
+            named.iter().fold(0, |set, signal| set | bit(*signal)),
+            HELD_SIGNALS
+        );
+        // Never one that cannot be caught, nor one a fault raises.
+        for signal in [libc::SIGKILL, libc::SIGSTOP, libc::SIGSEGV, libc::SIGBUS] {
+            assert_eq!(HELD_SIGNALS & bit(signal), 0, "{signal}");
+        }
+    }
+
+    /// The `SigBlk:` line of this thread's `status`, as the kernel shows it.
+    fn blocked_in_proc() -> SignalSet {
+        let status = std::fs::read_to_string("/proc/thread-self/status").unwrap();
+        let line = status
+            .lines()
+            .find(|line| line.starts_with("SigBlk:"))
+            .unwrap();
+        SignalSet::from_str_radix(line.trim_start_matches("SigBlk:").trim(), 16).unwrap()
+    }
+
+    #[test]
+    fn a_held_set_is_blocked_and_the_old_mask_comes_back() {
+        // Each test runs on its own thread, and the mask is the thread's.
+        let before = super::signal_mask(MaskHow::Block, HELD_SIGNALS).unwrap();
+        assert_eq!(blocked_in_proc() & HELD_SIGNALS, HELD_SIGNALS);
+        // Asking for KILL and STOP changes nothing: the kernel refuses to
+        // block them, silently.
+        let held = super::signal_mask(MaskHow::Block, bit(libc::SIGKILL) | bit(libc::SIGSTOP));
+        assert_eq!(held.unwrap() & HELD_SIGNALS, HELD_SIGNALS);
+        assert_eq!(
+            blocked_in_proc() & (bit(libc::SIGKILL) | bit(libc::SIGSTOP)),
+            0
+        );
+        let restored = super::signal_mask(MaskHow::Set, before).unwrap();
+        assert_eq!(restored & HELD_SIGNALS, HELD_SIGNALS);
+        assert_eq!(blocked_in_proc(), before);
+    }
 
     #[test]
     fn the_mask_bits_are_the_kernels() {

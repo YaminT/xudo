@@ -57,7 +57,12 @@ const NO_XUDO_HERE: &str = if cfg!(target_os = "linux") {
 /// files of their own, not links, and the gate refuses a file with a second
 /// name, so this is what an attacker has and the installer does not make.
 fn named(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("gate-names");
+    // One directory per build of the gate: a link left by an earlier build
+    // names that build's file, and reusing it would test a stale gate.
+    let inode = std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(GATE).unwrap());
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("gate-names")
+        .join(inode.to_string());
     std::fs::create_dir_all(&dir).unwrap();
     let link = dir.join(name);
     match std::fs::hard_link(GATE, &link) {
@@ -266,4 +271,85 @@ fn a_symlink_or_copy_under_a_gate_name_is_not_a_gate_file() {
             assert_eq!(stderr.lines().count(), 1, "{stderr:?}");
         }
     }
+}
+
+/// The value of `field` in `/proc/<pid>/status`, as hex digits for a mask.
+#[cfg(target_os = "linux")]
+fn status_field(pid: u32, field: &str) -> Option<String> {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    status
+        .lines()
+        .find(|line| line.starts_with(field))
+        .map(|line| line[field.len()..].trim().to_owned())
+}
+
+#[cfg(target_os = "linux")]
+fn mask(pid: u32, field: &str) -> u64 {
+    u64::from_str_radix(&status_field(pid, field).unwrap(), 16).unwrap()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+// Spawned, not waited on, by the absolute path of the built gate.
+#[allow(clippy::disallowed_methods)]
+fn a_relayed_stop_or_term_cannot_stop_a_deciding_gate() {
+    // Attack: `sudo` relays the caller's SIGTSTP and SIGTERM to the gate.
+    // Stopped while it holds the audit log's lock, a gate holds every other
+    // writer behind it. Here a real gate is caught before it can exit: its
+    // standard error is a pipe already full, so it blocks writing its refusal,
+    // the way it could block in an append. Signalled there, it must neither
+    // stop nor die: both signals stay pending.
+    use rustix::process::{Pid, Signal, kill_process};
+    use std::io::Write;
+
+    let (reader, writer) = rustix::pipe::pipe().unwrap();
+    let room = rustix::pipe::fcntl_getpipe_size(&writer).unwrap();
+    let mut full = std::fs::File::from(writer.try_clone().unwrap());
+    full.write_all(&vec![b'x'; room]).unwrap();
+    let mut gate = std::process::Command::new(named("xudo-gate-auth"))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::from(writer))
+        .spawn()
+        .unwrap();
+    drop(full);
+    let pid = gate.id();
+    let started = std::time::Instant::now();
+    while status_field(pid, "State:").is_some_and(|state| !state.starts_with('S'))
+        || mask(pid, "SigBlk:") == 0
+    {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "the gate never blocked: {:?} {:?}",
+            status_field(pid, "State:"),
+            status_field(pid, "SigBlk:")
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let blocked = mask(pid, "SigBlk:");
+    let bit = |signal: Signal| 1u64 << (signal.as_raw() - 1);
+    for signal in [
+        Signal::TSTP,
+        Signal::TERM,
+        Signal::HUP,
+        Signal::INT,
+        Signal::TTOU,
+    ] {
+        assert_ne!(blocked & bit(signal), 0, "{signal:?} is not held");
+    }
+    let target = Pid::from_raw(i32::try_from(pid).unwrap()).unwrap();
+    kill_process(target, Signal::TSTP).unwrap();
+    kill_process(target, Signal::TERM).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let state = status_field(pid, "State:").unwrap();
+    assert!(
+        state.starts_with('S'),
+        "the gate was stopped or ended: {state}"
+    );
+    let pending = mask(pid, "ShdPnd:");
+    assert_ne!(pending & bit(Signal::TSTP), 0);
+    assert_ne!(pending & bit(Signal::TERM), 0);
+    kill_process(target, Signal::KILL).unwrap();
+    let _ = gate.wait().unwrap();
+    drop(reader);
 }

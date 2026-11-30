@@ -1,7 +1,8 @@
-//! The five system calls that need `unsafe`, behind a trait with a fake.
+//! The six system calls that need `unsafe`, behind a trait with a fake.
 //!
-//! rustix wraps almost every call the broker and the gate make, safely. Five it
-//! does not: `close_range`, `getsockopt(SO_PEERPIDFD)`, `getsockopt(SO_PEERCRED)`
+//! rustix wraps almost every call the broker and the gate make, safely. Six it
+//! does not: `close_range`, `rt_sigprocmask` (which rustix offers only as
+//! `unsafe`), `getsockopt(SO_PEERPIDFD)`, `getsockopt(SO_PEERCRED)`
 //! (which rustix wraps, but decodes with a pid that cannot be zero, so a peer
 //! the kernel reports as pid 0 is undefined behaviour), `ioctl(PIDFD_GET_INFO)`,
 //! and `execveat` (which rustix offers only as `unsafe`). Those live in the
@@ -11,11 +12,11 @@
 //! The trait is the seam. [`HostSyscalls`] is the real thing on Linux and
 //! answers [`SysError::Unsupported`] everywhere else, so a macOS developer
 //! cannot exercise a privileged path by accident. [`FakeSyscalls`] scripts the
-//! answer to each of the five calls and records every call, so the broker and
+//! answer to each of the six calls and records every call, so the broker and
 //! the gate can be tested on any platform, including the answers a real kernel
 //! will not produce on demand.
 //!
-//! It covers these five calls and nothing more. The lower rungs of the
+//! It covers these six calls and nothing more. The lower rungs of the
 //! attestation ladder also need `pidfd_open` and a liveness check on a pidfd,
 //! both safe in rustix; they get a seam of their own with the broker that uses
 //! them (M2b step 2), and this trait stays the list of calls that need
@@ -27,7 +28,8 @@ use std::os::fd::{BorrowedFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 
 pub use xudo_sys_raw::{
-    Creds, PIDFD_INFO_CGROUPID, PIDFD_INFO_CREDS, PIDFD_INFO_PID, PeerCred, PidfdInfo, ProcessIds,
+    Creds, HELD_SIGNALS, MaskHow, PIDFD_INFO_CGROUPID, PIDFD_INFO_CREDS, PIDFD_INFO_PID, PeerCred,
+    PidfdInfo, ProcessIds, SignalSet,
 };
 
 use crate::error::SysError;
@@ -73,6 +75,19 @@ pub trait Syscalls {
     /// [`SysError::Os`] with `EINVAL` before Linux 5.11 (no `CLOSE_RANGE_CLOEXEC`)
     /// or `ENOSYS` before 5.9 (no `close_range`).
     fn mark_cloexec_from(&self, first: u32) -> Result<(), SysError>;
+
+    /// Changes the calling thread's blocked signals: adds `set` to them
+    /// ([`MaskHow::Block`]) or makes them `set` ([`MaskHow::Set`]). Returns
+    /// the blocked set as it was, to be put back with [`MaskHow::Set`].
+    ///
+    /// `rt_sigprocmask`. A blocked signal stays pending, and is delivered when
+    /// it is unblocked; `SIGKILL` and `SIGSTOP` are never blocked. The mask is
+    /// the thread's, and a thread started afterwards inherits it.
+    ///
+    /// # Errors
+    ///
+    /// [`SysError::Os`] with the kernel's errno, of which none is expected.
+    fn signal_mask(&self, how: MaskHow, set: SignalSet) -> Result<SignalSet, SysError>;
 
     /// The pidfd of the process at the other end of a Unix socket.
     ///
@@ -233,6 +248,46 @@ fn on_pidfs(fd: BorrowedFd<'_>) -> Result<(), SysError> {
     }
 }
 
+/// [`HELD_SIGNALS`], held on this thread until the guard is dropped, then
+/// the blocked set put back as it was. The audit writer holds them for as
+/// long as it holds the log's lock: a writer a relayed `SIGTSTP` stops while
+/// it holds the lock stops every other writer, and a `SIGTERM` between the
+/// pages of a record tears it.
+///
+/// Best effort: where the set cannot be changed (never on Linux, always on
+/// other platforms) nothing is held and nothing is put back. Holding is a
+/// guard against a stop, never a condition of writing.
+pub struct HeldSignals<'a> {
+    syscalls: &'a dyn Syscalls,
+    before: Option<SignalSet>,
+}
+
+impl<'a> HeldSignals<'a> {
+    /// Holds [`HELD_SIGNALS`] through `syscalls`.
+    pub fn hold(syscalls: &'a dyn Syscalls) -> Self {
+        Self {
+            syscalls,
+            before: syscalls.signal_mask(MaskHow::Block, HELD_SIGNALS).ok(),
+        }
+    }
+}
+
+impl std::fmt::Debug for HeldSignals<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HeldSignals")
+            .field("before", &self.before)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for HeldSignals<'_> {
+    fn drop(&mut self) {
+        if let Some(before) = self.before {
+            let _ = self.syscalls.signal_mask(MaskHow::Set, before);
+        }
+    }
+}
+
 /// The running kernel.
 ///
 /// On Linux every call goes to the kernel. On any other platform every call
@@ -252,6 +307,10 @@ impl Syscalls for HostSyscalls {
 
     fn mark_cloexec_from(&self, first: u32) -> Result<(), SysError> {
         xudo_sys_raw::sys::mark_cloexec_from(first).map_err(SysError::from)
+    }
+
+    fn signal_mask(&self, how: MaskHow, set: SignalSet) -> Result<SignalSet, SysError> {
+        xudo_sys_raw::sys::signal_mask(how, set).map_err(SysError::from)
     }
 
     fn peer_pidfd(&self, socket: BorrowedFd<'_>) -> Result<OwnedFd, SysError> {
@@ -347,6 +406,12 @@ impl Syscalls for HostSyscalls {
         Err(SysError::unsupported("close_range on a non-Linux platform"))
     }
 
+    fn signal_mask(&self, _how: MaskHow, _set: SignalSet) -> Result<SignalSet, SysError> {
+        Err(SysError::unsupported(
+            "rt_sigprocmask on a non-Linux platform",
+        ))
+    }
+
     fn peer_pidfd(&self, _socket: BorrowedFd<'_>) -> Result<OwnedFd, SysError> {
         Err(SysError::unsupported(
             "SO_PEERPIDFD on a non-Linux platform",
@@ -377,6 +442,8 @@ pub enum FakeCall {
     PtraceScope,
     /// [`Syscalls::mark_cloexec_from`] with this lower bound.
     MarkCloexecFrom(u32),
+    /// [`Syscalls::signal_mask`] with this change and set.
+    SignalMask(MaskHow, SignalSet),
     /// [`Syscalls::peer_pidfd`].
     PeerPidfd,
     /// [`Syscalls::peer_cred`].
@@ -408,6 +475,8 @@ pub enum FakeCall {
 pub struct FakeSyscalls {
     calls: RefCell<Vec<FakeCall>>,
     cloexec: Result<(), SysError>,
+    blocked: RefCell<SignalSet>,
+    mask_error: Option<(MaskHow, SysError)>,
     boot_id: Result<String, SysError>,
     ptrace_scope: Result<u8, SysError>,
     peer: RefCell<Option<Result<OwnedFd, SysError>>>,
@@ -430,6 +499,8 @@ impl FakeSyscalls {
     pub fn new() -> Self {
         Self {
             calls: RefCell::new(Vec::new()),
+            blocked: RefCell::new(0),
+            mask_error: None,
             boot_id: Err(SysError::unsupported("fake: no boot id scripted")),
             // A host as Ubuntu ships it: a process cannot attach to another
             // that is not its descendant.
@@ -473,6 +544,19 @@ impl FakeSyscalls {
     pub fn with_cloexec(mut self, answer: Result<(), SysError>) -> Self {
         self.cloexec = answer;
         self
+    }
+
+    /// Makes every [`Syscalls::signal_mask`] call of kind `how` fail with
+    /// `error`. Unscripted, the fake keeps a blocked set the way a thread does.
+    #[must_use]
+    pub fn with_mask_error(mut self, how: MaskHow, error: SysError) -> Self {
+        self.mask_error = Some((how, error));
+        self
+    }
+
+    /// The blocked set the fake's thread has now.
+    pub fn blocked(&self) -> SignalSet {
+        *self.blocked.borrow()
     }
 
     /// Scripts the next [`Syscalls::peer_pidfd`] answer. It is handed out
@@ -551,6 +635,23 @@ impl Syscalls for FakeSyscalls {
     fn mark_cloexec_from(&self, first: u32) -> Result<(), SysError> {
         self.record(FakeCall::MarkCloexecFrom(first));
         self.cloexec.clone()
+    }
+
+    fn signal_mask(&self, how: MaskHow, set: SignalSet) -> Result<SignalSet, SysError> {
+        self.record(FakeCall::SignalMask(how, set));
+        if let Some((_, error)) = self
+            .mask_error
+            .as_ref()
+            .filter(|(failing, _)| *failing == how)
+        {
+            return Err(error.clone());
+        }
+        let before = self.blocked();
+        *self.blocked.borrow_mut() = match how {
+            MaskHow::Block => before | set,
+            MaskHow::Set => set,
+        };
+        Ok(before)
     }
 
     fn peer_pidfd(&self, _socket: BorrowedFd<'_>) -> Result<OwnedFd, SysError> {
@@ -725,6 +826,59 @@ mod tests {
     }
 
     #[test]
+    fn the_fake_keeps_a_blocked_set_like_a_thread_and_fails_as_scripted() {
+        let fake = FakeSyscalls::new();
+        assert_eq!(fake.signal_mask(MaskHow::Block, HELD_SIGNALS), Ok(0));
+        assert_eq!(fake.blocked(), HELD_SIGNALS);
+        assert_eq!(fake.signal_mask(MaskHow::Block, 1), Ok(HELD_SIGNALS));
+        assert_eq!(fake.signal_mask(MaskHow::Set, 0), Ok(HELD_SIGNALS | 1));
+        assert_eq!(fake.blocked(), 0);
+        let failing = FakeSyscalls::new()
+            .with_mask_error(MaskHow::Set, SysError::unsupported("fake: no restore"));
+        assert_eq!(failing.signal_mask(MaskHow::Block, 4), Ok(0));
+        assert!(failing.signal_mask(MaskHow::Set, 0).is_err());
+        assert_eq!(failing.blocked(), 4);
+        assert_eq!(
+            failing.calls(),
+            vec![
+                FakeCall::SignalMask(MaskHow::Block, 4),
+                FakeCall::SignalMask(MaskHow::Set, 0)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_held_guard_puts_back_exactly_the_set_it_found() {
+        let fake = FakeSyscalls::new();
+        fake.signal_mask(MaskHow::Set, 1 << 30).unwrap();
+        {
+            let _held = HeldSignals::hold(&fake);
+            assert_eq!(fake.blocked(), (1 << 30) | HELD_SIGNALS);
+        }
+        assert_eq!(fake.blocked(), 1 << 30);
+        // Nothing held, nothing put back.
+        let failing = FakeSyscalls::new()
+            .with_mask_error(MaskHow::Block, SysError::unsupported("fake: no mask"));
+        drop(HeldSignals::hold(&failing));
+        assert_eq!(
+            failing.calls(),
+            [FakeCall::SignalMask(MaskHow::Block, HELD_SIGNALS)]
+        );
+        assert!(format!("{:?}", HeldSignals::hold(&fake)).contains("HeldSignals"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_host_blocks_and_restores_this_threads_signals() {
+        // Each test runs on a thread of its own, and the mask is the thread's.
+        let before = HostSyscalls
+            .signal_mask(MaskHow::Block, HELD_SIGNALS)
+            .unwrap();
+        let held = HostSyscalls.signal_mask(MaskHow::Set, before).unwrap();
+        assert_eq!(held & HELD_SIGNALS, HELD_SIGNALS);
+    }
+
+    #[test]
     fn fake_boot_id_is_scripted_through_the_syscall_seam() {
         let id = "abcdef01-2345-6789-abcd-ef0123456789".to_owned();
         let fake = FakeSyscalls::new().with_boot_id(Ok(id.clone()));
@@ -893,6 +1047,7 @@ mod tests {
             host.boot_id().unwrap_err(),
             host.ptrace_scope().unwrap_err(),
             host.mark_cloexec_from(3).unwrap_err(),
+            host.signal_mask(MaskHow::Block, HELD_SIGNALS).unwrap_err(),
             host.peer_pidfd(a.as_fd()).unwrap_err(),
             host.peer_cred(a.as_fd()).unwrap_err(),
             host.pidfd_info(a.as_fd(), PidfdInfo::ATTESTATION_MASK)

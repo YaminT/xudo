@@ -76,6 +76,13 @@ mod tests {
         fn mark_cloexec_from(&self, first: u32) -> Result<(), SysError> {
             self.0.mark_cloexec_from(first)
         }
+        fn signal_mask(
+            &self,
+            how: xudo_sys::MaskHow,
+            set: xudo_sys::SignalSet,
+        ) -> Result<xudo_sys::SignalSet, SysError> {
+            self.0.signal_mask(how, set)
+        }
         fn peer_pidfd(&self, socket: BorrowedFd<'_>) -> Result<OwnedFd, SysError> {
             self.0.peer_pidfd(socket)
         }
@@ -253,6 +260,7 @@ mod tests {
         let descriptor = fd();
         assert_eq!(syscalls.ptrace_scope().unwrap(), 1);
         let _ = syscalls.mark_cloexec_from(3);
+        let _ = syscalls.signal_mask(xudo_sys::MaskHow::Block, 1);
         let _ = syscalls.peer_pidfd(descriptor.as_fd());
         let _ = syscalls.peer_cred(descriptor.as_fd());
         let _ = syscalls.pidfd_info(descriptor.as_fd(), 0);

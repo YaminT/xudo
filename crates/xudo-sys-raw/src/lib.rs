@@ -1,4 +1,4 @@
-//! The five system calls `xudo` cannot make without `unsafe`, and the records
+//! The six system calls `xudo` cannot make without `unsafe`, and the records
 //! the kernel writes for two of them.
 //!
 //! This is the only crate in the workspace whose lint table does not forbid
@@ -34,6 +34,28 @@ pub const PIDFD_INFO_PID: u64 = 1 << 0;
 pub const PIDFD_INFO_CREDS: u64 = 1 << 1;
 /// `PIDFD_INFO_CGROUPID`: the cgroup v2 id is filled in.
 pub const PIDFD_INFO_CGROUPID: u64 = 1 << 2;
+
+/// A set of signals as the kernel's 64-bit `sigset_t` holds it: bit `n - 1`
+/// is signal `n`.
+pub type SignalSet = u64;
+
+/// The signals the gate holds while it decides, and the audit writer while it
+/// holds the log's lock: every catchable signal `sudo` relays from the caller
+/// (`HUP` 1, `INT` 2, `QUIT` 3, `USR1` 10, `USR2` 12, `PIPE` 13, `ALRM` 14,
+/// `TERM` 15, `TSTP` 20), the two a background read or write gets (`TTIN` 21,
+/// `TTOU` 22), and `XFSZ` 25, so a write past `RLIMIT_FSIZE` fails instead of
+/// killing. `KILL` and `STOP` cannot be held. Numbered as on every 64-bit
+/// Linux xudo builds for, and checked against the headers in [`sys`]'s tests.
+pub const HELD_SIGNALS: SignalSet = 0x0138_7a07;
+
+/// How [`sys::signal_mask`] changes the calling thread's blocked set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MaskHow {
+    /// Adds the set to the blocked set (`SIG_BLOCK`).
+    Block,
+    /// Makes the set the blocked set (`SIG_SETMASK`).
+    Set,
+}
 
 /// What `PIDFD_GET_INFO` reported about a process.
 ///

@@ -1,6 +1,6 @@
 [package]
 name = "xudo-sys-raw"
-description = "The five system calls xudo cannot make without unsafe, behind a published block budget. The only crate in the workspace that does not forbid unsafe_code."
+description = "The six system calls xudo cannot make without unsafe, behind a published block budget. The only crate in the workspace that does not forbid unsafe_code."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

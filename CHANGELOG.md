@@ -118,6 +118,24 @@ All notable changes to xudo are documented here. This project follows
   a required field whose one value is `service`, and `max-sessions` stays
   required, so files `xudo agent enrol` wrote still load with unchanged entry
   hashes.
+- The gate holds every catchable signal `sudo` relays from its caller
+  (`TSTP`, `TERM`, `HUP`, `INT`, `QUIT`, `USR1`, `USR2`, `ALRM`, `PIPE`, and
+  `TTIN`, `TTOU`, `XFSZ`) from its first step until just before `execveat`,
+  where it puts back the mask it was given. The audit writer holds them for as
+  long as it holds the log's lock. Before, a process of an agent's account
+  could run `-nopass` with no entry, send a relayed `SIGTSTP` while the
+  refusal's append held the log's global lock, and stop every other writer, so
+  every broker request and every human `-auth` gate refused after 5 s until it
+  sent `SIGCONT`; a `SIGTERM` between pages could tear the log's tail. Only
+  `SIGKILL` (which `sudo` sends 2 s after a relayed `SIGALRM`) still ends a
+  gate early, and that releases the lock. This adds one `unsafe` block
+  (`rt_sigprocmask`, budget 6 to 7) in `xudo-sys-raw`: neither std nor rustix
+  nor any crate in the tree blocks signals safely
+  (`a_relayed_stop_or_term_cannot_stop_a_deciding_gate` runs the real gate,
+  `a_relayed_stop_or_term_is_held_from_the_first_step_until_exec`,
+  `a_relayed_stop_cannot_land_while_the_log_is_locked`). Refusals of `-nopass`
+  with no entry count in the rate ledger like every other, so past 60 a minute
+  they are coalesced and no longer appended.
 - While the harness registry faults, the password gate still refuses an
   agent's account without a reviewer's approval. A faulted registry is empty,
   so it named no agent account and the `-auth` refusals for one lapsed; now

@@ -34,7 +34,7 @@
 //! # `unsafe`
 //!
 //! None here, and the compiler holds that: this crate forbids `unsafe_code`
-//! like every other. The five system calls that cannot be made without it
+//! like every other. The six system calls that cannot be made without it
 //! live in `xudo-sys-raw`, behind a published block budget, and the rest of
 //! the workspace reaches them only through [`Syscalls`], where a fake can stand
 //! in for the kernel.
@@ -144,8 +144,8 @@ pub use source::{DirSource, MapSource, ProcSource};
 pub use spool::{FakeSpool, SpoolCall};
 pub use spool::{Spool, SpoolDir, SpoolError, TEMP_PREFIX, as_seam};
 pub use syscall::{
-    Creds, FakeCall, FakeSyscalls, HostSyscalls, PTRACE_SCOPE_PATH, PidfdInfo, ProcessIds,
-    Syscalls, ptrace_contained,
+    Creds, FakeCall, FakeSyscalls, HELD_SIGNALS, HeldSignals, HostSyscalls, MaskHow,
+    PTRACE_SCOPE_PATH, PidfdInfo, ProcessIds, SignalSet, Syscalls, ptrace_contained,
 };
 pub use trust::{
     PathFacts, TrustError, TrustedFile, TrustedRulesError, load_trusted_policy, load_trusted_rules,
