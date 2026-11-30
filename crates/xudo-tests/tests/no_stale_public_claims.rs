@@ -76,6 +76,7 @@ fn stale_shipped_feature_claim(text: &str) -> bool {
         "passwordless agent path is not in this release",
         "passwordless agent path is not yet shipped",
         "does not enroll or authenticate agents",
+        "there is no agent path in this release",
     ]
     .iter()
     .any(|claim| flat.contains(claim))

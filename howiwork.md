@@ -1,6 +1,6 @@
 # howiwork.md — the source of truth
 
-This file describes the product that ships in xudo `0.1.0-beta.2`. The README,
+This file describes the product that ships in xudo `0.1.0-beta.3`. The README,
 site, man pages, and generated harness instructions derive from it. Keep their
 claims consistent with this file and with the implementation.
 

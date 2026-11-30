@@ -1,5 +1,7 @@
-xudo (beta): every privileged request asks for a password. There is no
-agent path in this release. Agent detection is not a security boundary.
+xudo (beta): every privileged request asks for a password. The agent path
+is off until root enrols a service harness, installs a rule naming it and
+runs `sudo xudo install --agent-path`.
+Agent detection is not a security boundary.
 Read SECURITY.md at /usr/share/doc/xudo/SECURITY.md and at
 https://github.com/YaminT/xudo/blob/main/SECURITY.md.
 The xudo group is empty by design,

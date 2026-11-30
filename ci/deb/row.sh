@@ -46,7 +46,8 @@ if grep -q 'no probe program is a regular file' /tmp/apt.log; then
     fail "install probe found no regular program"
 fi
 grep -Fq 'every privileged request asks for a password' /tmp/apt.log || fail "first install notice missing"
-grep -Fq 'There is no' /tmp/apt.log || fail "first install notice omitted agent-path status"
+grep -Fq 'The agent path' /tmp/apt.log || fail "first install notice omitted agent-path status"
+grep -Fq 'sudo xudo install --agent-path' /tmp/apt.log || fail "first install notice omitted the agent-path opt-in"
 grep -Fq '/usr/share/doc/xudo/SECURITY.md' /tmp/apt.log || fail "first install notice omitted local SECURITY.md path"
 grep -Fq 'https://github.com/YaminT/xudo/blob/main/SECURITY.md' /tmp/apt.log || fail "first install notice omitted SECURITY.md URL"
 grep -Fq 'Agent detection is not a security boundary' /tmp/apt.log || fail "first install notice omitted detection boundary"
