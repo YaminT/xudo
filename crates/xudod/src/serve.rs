@@ -2713,8 +2713,8 @@ fn freeze(
     let (caller, harness_uid) = registry_caller_with_harness_uid(platform, identity)?;
     // Which harnesses this peer reviews comes from the registry loaded for
     // this very request, never from anything the peer sent. Only a peer the
-    // broker positively classes human, and whose uid is no harness's account
-    // or user, gets any: a harness uid outside its scope (a second passwd name
+    // broker positively classes human, and whose uid is no harness's
+    // account, gets any: a harness uid outside its scope (a second passwd name
     // for the same uid, say) is classed human but keeps the uid marker alone.
     let labels = if matches!(caller.classification, xudo_policy::Classification::Human)
         && harness_uid == HarnessUid::No
@@ -3361,9 +3361,9 @@ fn status_outcome(
     ))
 }
 
-/// A human decision is made where the requester cannot answer it: a peer
-/// whose uid is a registered harness's account or user could be the agent
-/// itself on its own pty, so it may neither watch nor answer. With the
+/// A harness uid never answers for a human: a peer whose uid is a
+/// registered harness's account could be the agent itself on its own pty,
+/// so it may neither watch nor answer. With the
 /// registry unreadable nobody can be ruled out, so nobody watches.
 fn refuse_harness_uid_watcher(
     platform: &Platform<'_>,

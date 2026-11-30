@@ -44,13 +44,18 @@ All notable changes to xudo are documented here. This project follows
 
 - Updated the product, install, security, site, and manual text to describe the shipped beta behavior.
 - Invariant 3 now names the decisions the agent path depends on and the
-  channels they are made on: the password prompt of the machine's own `sudo`
-  (xudo never sees the password), a reviewer account that is never a harness
-  account, and root through `sudo`. `xudo watch` (`confirm_human_path`) is an
+  channels they are made on: never the requester's stdin, stdout or
+  `/dev/tty`, and never a uid it controls. These are the password the
+  machine's own `sudo` asks of the reviewer or root (xudo never sees it), a
+  reviewer account that is never a harness account, and root through `sudo`.
+  An enrolled harness account must keep a locked password and no logins, SSH
+  keys or cron jobs; `xudo agent enrol` checks the lock only at enrolment. `xudo watch` (`confirm_human_path`) is an
   optional extra on the human path, off by default, and does not claim to
   separate a same-uid requester: a process of that uid can open a pty in a new
   session and answer its own prompt. The agent path never depends on it.
-  Pinned by `invariant_three_names_the_channels_the_agent_path_depends_on`.
+  Pinned by `invariant_three_names_the_channels_the_agent_path_depends_on`
+  and, where the local contributor file exists,
+  `the_invariants_in_howiwork_match_the_contributor_rules`.
 - The first-install notice and the package description no longer say there
   is no agent path; they say it is off until root turns it on.
 

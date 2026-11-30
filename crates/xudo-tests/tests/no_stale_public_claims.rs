@@ -669,6 +669,8 @@ fn stale_invariant_three_claim(flat: &str) -> bool {
         "no agent can answer a human confirmation from its own terminal",
         "or the optional xudo watch check on the human path) is decided",
         "a reviewer must make human decisions outside the requesting process tree",
+        "a human decision is made where the requester cannot answer it",
+        "never a harness account or user",
     ]
     .iter()
     .any(|claim| flat.contains(claim))
@@ -697,9 +699,11 @@ fn invariant_three_names_the_channels_the_agent_path_depends_on() {
     for (file, flat) in public_pages() {
         if ["howiwork.md", "SECURITY.md", "security.html"].contains(&file.as_str()) {
             for needle in [
-                "the password prompt of the machine's own sudo (xudo never sees the password)",
-                "a reviewer account that is never a harness account or user",
+                "never its stdin, stdout or /dev/tty, and never a uid it controls",
+                "the password the machine's own sudo asks of the reviewer or root (xudo never sees it; an enrolled harness account has no usable password)",
+                "a reviewer account that is never a harness account",
                 "root through the machine's own sudo",
+                "\"needs a human\" never resolves by itself; with no human, it does not run",
                 "optional extra on the human path, off by default",
                 "the agent path never depends on it",
             ] {
@@ -725,6 +729,9 @@ fn the_invariant_three_check_catches_the_old_overclaim() {
     );
     assert!(stale_invariant_three_claim(&old));
     assert!(stale_invariant_three_claim(&flatten_claim(
+        "a reviewer account that is never a harness account or user"
+    )));
+    assert!(stale_invariant_three_claim(&flatten_claim(
         "a rule that requires confirmation also requires an out-of-band\nwatch approval"
     )));
     let new = flatten_claim(
@@ -733,6 +740,34 @@ fn the_invariant_three_check_catches_the_old_overclaim() {
          depends on it.",
     );
     assert!(!stale_invariant_three_claim(&new));
+}
+
+/// The numbered invariant `n` of a document: its first line that starts
+/// with `n. **`.
+fn invariant(text: &str, n: u8) -> String {
+    let head = format!("{n}. **");
+    text.lines()
+        .find(|line| line.starts_with(&head))
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// The contributor rules (`CLAUDE.md`) are a local file, not in the
+/// repository. Where a checkout has one, its three invariants must say what
+/// `howiwork.md`'s say, word for word: neither may weaken them alone.
+#[test]
+fn the_invariants_in_howiwork_match_the_contributor_rules() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let how = fs::read_to_string(root.join("howiwork.md")).unwrap();
+    let rules = fs::read_to_string(root.join("CLAUDE.md")).unwrap_or_else(|_| {
+        eprintln!("CLAUDE.md is absent here: comparing howiwork.md with itself");
+        how.clone()
+    });
+    for n in 1..=3 {
+        let ours = invariant(&how, n);
+        assert!(ours.len() > 40, "howiwork.md has no invariant {n}");
+        assert_eq!(ours, invariant(&rules, n), "invariant {n}");
+    }
 }
 
 /// The session way was once "parsed and loaded" with "no start command". It

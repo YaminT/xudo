@@ -24,7 +24,7 @@ password-authenticated path.
 
 1. **Agent detection is not a security boundary.** Authorization comes only from kernel-attested facts (`SO_PEERPIDFD` + a root-created cgroup scope under `xudo.slice`). `CLAUDECODE`, `argv[0]`, `comm`, `cmdline`, `/proc/<pid>/exe`, and process ancestry are *unauthenticated hints*: record them in the audit trail, never branch authorization on them. A **verified harness** means exactly two things together: the kernel attests the caller is inside a live root-created scope, and a root-written registry entry names that scope's harness. Never a program name, an environment variable, or anything the caller sends.
 2. **No caller gets passwordless root by mistake or by default.** A command runs without a password only when the kernel attests the caller is inside a root-registered harness scope **and** a root-written rule allows that exact command for that harness. Everything else (a human, an unattested caller, a process that left its scope, a command no rule allows) takes the human path, where the machine's own `sudo` asks the password, or is denied. Misclassification may only withhold. Nothing the agent may run is closed to the human path.
-3. **A human decision the agent path depends on is made where the requester cannot answer it.** Every such decision is made on a channel the requesting process tree cannot answer: the password prompt of the machine's own `sudo` (xudo never sees the password), a reviewer account that is never a harness account or user (an `ido` entry), or root through the machine's own `sudo` (`thaw`, `rules add --reviewed`, `install --agent-path`). "Needs a human" never resolves by itself; with no human, it does not run. `xudo watch` (`confirm_human_path`) is an optional extra on the human path, off by default: it does not claim to separate a same-uid requester, and the agent path never depends on it.
+3. **A human decision the agent path depends on is made where the requester cannot answer it.** Every such decision is made on a channel the requesting process tree cannot answer: never its stdin, stdout or `/dev/tty`, and never a uid it controls. These are: the password the machine's own `sudo` asks of the reviewer or root (xudo never sees it; an enrolled harness account has no usable password), a reviewer account that is never a harness account (an `ido` entry), or root through the machine's own `sudo` (`thaw`, `rules add --reviewed`, `install --agent-path`). "Needs a human" never resolves by itself; with no human, it does not run. `xudo watch` (`confirm_human_path`) is an optional extra on the human path, off by default: it does not claim to separate a same-uid requester, and the agent path never depends on it.
 
 `xudo watch` checks only this: the broker accepts a watcher of the
 requester's own uid in a different session on a different terminal (a pty or a
@@ -171,9 +171,10 @@ harness under `/run/xudo/rate`. Every invocation counts, including a refusal.
 It allows at most 60 invocations in a minute and 600 retained stamps in an
 hour; reaching a ceiling refuses the request and records the refusal with
 bounded coalescing. A missing, corrupt, unreadable, or busy ledger also
-refuses the request. Root can freeze all harnesses; a user can freeze that
-user's own harness. An attested harness cannot freeze or thaw; a process of a
-harness account outside its scope can freeze only its own uid marker. The
+refuses the request. Root can freeze all harnesses; a human reviewer's
+freeze stops the harnesses that name them as a reviewer and writes their own
+uid marker. An attested harness cannot freeze or thaw; a process of a harness
+account outside its scope can freeze only its own uid marker. The
 broker, gate, queue, freeze controls, and decision records use bounded
 root-owned state. Root's thaw lifts every freeze marker. A reviewer's thaw
 removes only that reviewer's uid marker, not any `frozen-h-<label>` marker.
