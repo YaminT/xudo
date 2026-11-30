@@ -90,7 +90,7 @@ if [ ! -e /etc/systemd/system/xudo-agent@t.service.d ] && [ ! -e /etc/xudo/harne
     [ ! -e /etc/xudo/rules.d ] && grep -q 'operator-written' /etc/xudo/agents/t.env &&
     ! ls /etc/systemd/system/*.wants/xudo-agent@* >/dev/null 2>&1 &&
     getent group xudo-agent >/dev/null && id xudoagent >/dev/null 2>&1 &&
-    grep -Fq 'kept the harness credentials files: /etc/xudo/agents/t.env' /var/tmp/e2e-purge.log; then
+    grep -q '^xudo: kept the harness credentials files:.* /etc/xudo/agents/t\.env' /var/tmp/e2e-purge.log; then
     good "e2e: purge removes the drop-in and entry xudo wrote, keeps credentials, groups and accounts"
 else
     bad "e2e: purge removes the drop-in and entry xudo wrote, keeps credentials, groups and accounts"

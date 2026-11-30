@@ -10,10 +10,11 @@ remove | deconfigure)
     deb-systemd-invoke stop xudod.socket xudo-pasban.timer xudo-pasban.service >/dev/null || true
     # Enrolled agents go with the package: their records are voided by ExecStopPost.
     if [ -d /run/systemd/system ]; then systemctl stop 'xudo-agent@*.service' >/dev/null 2>&1 || true; fi
-    # And are disabled, so no link to a unit file about to vanish stays behind.
+    # And disabled, so no link to a unit file about to vanish stays behind:
+    # the instance's only enablement is its WantedBy= link, which is removed
+    # here directly. postrm reloads systemd.
     for link in /etc/systemd/system/*.wants/xudo-agent@*.service; do
-        [ -L "$link" ] || continue
-        systemctl disable "${link##*/}" >/dev/null 2>&1 || rm -f "$link"
+        if [ -L "$link" ]; then rm -f "$link"; fi
     done
     # What `xudo agent enrol` wrote stays: say so, and how to clear it.
     labels=
