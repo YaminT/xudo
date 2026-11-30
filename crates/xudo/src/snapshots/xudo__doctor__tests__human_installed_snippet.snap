@@ -61,5 +61,6 @@ other paths to root, as yamin (uid 1000): 18 found, and 5 check(s) could not be 
   xudo group            exists (gid 998); you are not in it, and `xudo doctor --fix` shows how to join
   unverified is not clean: run `sudo xudo doctor` to read what this account cannot, and keep this run for the checks that only mean something as you
 
-This build performs no privileged operation. Agent detection is not a
-security boundary; the allowlist and the compiled-in deny-list are.
+Doctor only reads. Agent detection is not a security boundary: the
+kernel-attested harness unit, the root-written rules and the compiled-in
+deny-list are.

@@ -135,5 +135,6 @@ a command that needs root starts with the backend, which asks for their password
 
 Nothing was changed.
 
-This build performs no privileged operation. Agent detection is not a
-security boundary; the allowlist and the compiled-in deny-list are.
+Doctor only reads. Agent detection is not a security boundary: the
+kernel-attested harness unit, the root-written rules and the compiled-in
+deny-list are.

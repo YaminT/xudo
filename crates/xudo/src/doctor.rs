@@ -276,7 +276,7 @@ impl KernelReport {
             resolution: support.resolution.mechanism(),
             summary: if support.agent_path_available() {
                 format!(
-                    "{} via {} (kernel supports attestation for the planned agent path; agent path not in this build)",
+                    "{} via {} (the kernel can attest a harness for the agent path)",
                     support.version,
                     support.attestation.mechanism()
                 )
@@ -1144,13 +1144,14 @@ pub(crate) fn human(report: &Report) -> String {
         let prefixed = report.backend.exe.is_some() && !report.paths_to_root.subject.is_root;
         let _ = write!(out, "{}", proposals_section(proposals, prefixed));
     }
-    let _ = writeln!(
-        out,
-        "\nThis build performs no privileged operation. Agent detection is not a\n\
-         security boundary; the allowlist and the compiled-in deny-list are."
-    );
+    let _ = writeln!(out, "{FOOTER}");
     out
 }
+
+/// The last lines of the prose report.
+const FOOTER: &str = "\nDoctor only reads. Agent detection is not a security boundary: the\n\
+                      kernel-attested harness unit, the root-written rules and the compiled-in\n\
+                      deny-list are.";
 
 /// The registry and account-database faults, when there are any.
 /// The standing of each enrolled account, or why it could not be read. Nothing

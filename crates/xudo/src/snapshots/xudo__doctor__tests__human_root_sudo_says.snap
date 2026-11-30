@@ -3,7 +3,7 @@ source: crates/xudo/src/doctor.rs
 expression: human(&report)
 ---
 platform     test
-kernel       6.13 via SO_PEERPIDFD + PIDFD_GET_INFO (kernel supports attestation for the planned agent path; agent path not in this build)
+kernel       6.13 via SO_PEERPIDFD + PIDFD_GET_INFO (the kernel can attest a harness for the agent path)
 rules dir    /usr/bin
 ruleset      1 action(s), 0 deny rule(s), 1 file(s), generation e23df87444d6
 no service lifecycle rule: copy /usr/share/xudo/examples/20-services-lifecycle.toml to /etc/xudo/rules.d/ and list your units
@@ -40,5 +40,6 @@ other paths to root, as root (uid 0): 1 found
   root's shell startup  clean, 24 examined
   xudo group            exists (gid 998); you are not in it, and `xudo doctor --fix` shows how to join
 
-This build performs no privileged operation. Agent detection is not a
-security boundary; the allowlist and the compiled-in deny-list are.
+Doctor only reads. Agent detection is not a security boundary: the
+kernel-attested harness unit, the root-written rules and the compiled-in
+deny-list are.

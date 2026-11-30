@@ -2062,7 +2062,7 @@ mod tests {
         let fx = fixture("cli-doctor-kernel");
         let (_, out, _) = run_ops(&fx, &BlindOps, &["doctor"]);
         assert!(
-            out.contains("kernel       6.8 via SO_PEERPIDFD (kernel supports attestation for the planned agent path; agent path not in this build)"),
+            out.contains("kernel       6.8 via SO_PEERPIDFD (the kernel can attest a harness for the agent path)"),
             "{out}"
         );
     }

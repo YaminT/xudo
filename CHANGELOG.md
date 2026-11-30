@@ -66,7 +66,14 @@ All notable changes to xudo are documented here. This project follows
   and, where the local contributor file exists,
   `the_invariants_in_howiwork_match_the_contributor_rules`.
 - The first-install notice and the package description no longer say there
-  is no agent path; they say it is off until root turns it on.
+  is no agent path; they say it is off until root turns it on, and the notice
+  adds that it needs `kernel.yama.ptrace_scope` 1 or more and to run
+  `xudo doctor` after joining the group. `xudo doctor` no longer says "agent
+  path not in this build" or "This build performs no privileged operation".
+  The README's Install section adds the group step (`sudo usermod -aG xudo
+  "$USER"`, log in again, `xudo doctor`), and its example reads
+  `systemd-journald.service`, which every supported host has, instead of
+  `nginx.service`, which made `systemctl` exit 4 on most hosts.
 
 ### Added
 

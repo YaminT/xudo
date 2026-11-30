@@ -16,6 +16,8 @@ then install:
 
 ```sh
 sudo apt install ./xudo_<ver>_<arch>.deb
+sudo usermod -aG xudo "$USER"   # then log out and back in
+xudo doctor
 ```
 
 Supported: Debian 13, Ubuntu 24.04 and 26.04, amd64 and arm64. The package
@@ -28,12 +30,12 @@ the live value again on every passwordless run.
 ## Example
 
 ```sh
-xudo explain -- /usr/bin/systemctl --no-pager --full status nginx.service
-xudo exec -- /usr/bin/systemctl --no-pager --full status nginx.service
+xudo explain -- /usr/bin/systemctl --no-pager --full status systemd-journald.service
+xudo exec -- /usr/bin/systemctl --no-pager --full status systemd-journald.service
 ```
 
 `explain` shows the decision and runs nothing. For a human, `exec` uses the
-host's password prompt. A harness request that a rule marks `ask-human` is
+host's password prompt; the group is what lets you reach it. A harness request that a rule marks `ask-human` is
 queued in root-owned state for its separate reviewer to inspect in `ido`; the
 broker rechecks it before running it through the password path. Unmatched and
 denied commands do not run.
