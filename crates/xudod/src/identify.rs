@@ -563,12 +563,12 @@ mod tests {
     fn a_live_agent_scope_is_retained_as_agent_scope() {
         let scope = Scope {
             kind: ScopeKind::Agent,
-            name: "agent-0123456789abcdef0123456789abcdef.scope".to_owned(),
+            name: "xudo-agent@codex.service".to_owned(),
             record: Vec::new(),
         };
         let cgroup = CgroupIdentity {
             id: 90,
-            path: "/xudo.slice/agent-0123456789abcdef0123456789abcdef.scope".to_owned(),
+            path: "/xudo.slice/xudo-agent@codex.service".to_owned(),
             rung: CgroupRung::ProcFstat,
             fallback_errno: None,
         };

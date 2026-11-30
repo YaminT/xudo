@@ -2760,16 +2760,16 @@ fn reviewed_markers(policy: &crate::policy::LoadedPolicy, identity: &PeerIdentit
 /// Whether a peer's uid belongs to a harness.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HarnessUid {
-    /// The uid is no registered harness's account or user.
+    /// The uid is no registered harness's account.
     No,
-    /// It is the account or a user of a registered harness.
+    /// It is the account of a registered harness.
     Yes,
     /// The registry failed to load, so no uid can be ruled out.
     Unknown,
 }
 
-/// The caller facts, and whether the peer's uid is the account or a user
-/// of any registered harness (names resolved through the same passwd the
+/// The caller facts, and whether the peer's uid is the account of any
+/// registered harness (names resolved through the same passwd the
 /// classification used, so two names for one uid both count). A registry that
 /// failed to load rules nobody out: [`HarnessUid::Unknown`].
 fn registry_caller_with_harness_uid(

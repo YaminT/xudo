@@ -343,7 +343,7 @@ args = [
         peer.cgroup_id = Some(77);
         peer.cgroup_attestation = CgroupAttestation::UnregisteredScope(xudo_sys::Scope {
             kind: xudo_sys::ScopeKind::Agent,
-            name: "agent-0123456789abcdef0123456789abcdef.scope".to_owned(),
+            name: "xudo-agent@codex.service".to_owned(),
             record: test_record(&registry, "codex"),
         });
 
@@ -357,7 +357,7 @@ args = [
             facts.classification,
             xudo_policy::Classification::EnrolledAgent {
                 agent_id: "codex".to_owned(),
-                session_id: "agent-0123456789abcdef0123456789abcdef.scope".to_owned(),
+                session_id: "xudo-agent@codex.service".to_owned(),
                 declared_yolo: false,
             }
         );
@@ -381,7 +381,7 @@ outcome = "ask-human"
         peer.cgroup_id = Some(77);
         peer.cgroup_attestation = CgroupAttestation::UnregisteredScope(xudo_sys::Scope {
             kind: xudo_sys::ScopeKind::Agent,
-            name: "agent-0123456789abcdef0123456789abcdef.scope".to_owned(),
+            name: "xudo-agent@codex.service".to_owned(),
             record: record.clone(),
         });
         let broker = classify_with_registry(&peer, &registry, PASSWD);
@@ -391,7 +391,7 @@ outcome = "ask-human"
             broker.classification,
             Classification::EnrolledAgent {
                 agent_id: "codex".to_owned(),
-                session_id: "agent-0123456789abcdef0123456789abcdef.scope".to_owned(),
+                session_id: "xudo-agent@codex.service".to_owned(),
                 declared_yolo: false,
             }
         );
@@ -440,7 +440,7 @@ outcome = "ask-human"
         peer.cgroup_id = Some(77);
         peer.cgroup_attestation = CgroupAttestation::UnregisteredScope(xudo_sys::Scope {
             kind: xudo_sys::ScopeKind::Agent,
-            name: "agent-0123456789abcdef0123456789abcdef.scope".to_owned(),
+            name: "xudo-agent@codex.service".to_owned(),
             record: test_record(&registry, "removed"),
         });
         let facts = classify_with_registry(

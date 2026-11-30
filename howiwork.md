@@ -86,7 +86,10 @@ not.
 
 A registry entry with `way = "session"` (a harness running in the human's own
 account) is refused at load: the whole registry then fails closed as a
-registry fault and no harness is armed. A harness sharing the human's uid
+registry fault and no harness is armed. While the registry faults, the gate
+treats every non-root member of the `xudo-agent` group (every non-root caller,
+if `/etc/group` cannot be read) as an agent's account, which needs a
+reviewer's approval on the password path. A harness sharing the human's uid
 cannot be separated from the human at `kernel.yama.ptrace_scope = 0` (a process
 of that uid can read a typed password, and `xudo watch` accepts a same-uid
 watcher on another tty), and one person cannot review themselves. Run every

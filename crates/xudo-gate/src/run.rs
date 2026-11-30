@@ -210,6 +210,9 @@ pub trait GateHost {
     /// Whether the freeze marker for the harness `label` stands, on the same
     /// terms as [`Host::user_frozen`].
     fn harness_frozen(&self, label: &str) -> bool;
+    /// The host group database through the trust walk, or `None` when it
+    /// cannot be read. Asked only while the harness registry faults.
+    fn agent_group(&self) -> Option<Vec<u8>>;
     /// Opens the spool through the trust walk.
     ///
     /// # Errors
@@ -305,6 +308,15 @@ impl GateHost for SystemHost {
 
     fn harness_frozen(&self, label: &str) -> bool {
         crate::policy::harness_frozen(label, &xudo_sys::read_trusted_file)
+    }
+
+    fn agent_group(&self) -> Option<Vec<u8>> {
+        xudo_sys::read_trusted_file(
+            Path::new(crate::policy::GROUP_FILE),
+            crate::policy::MAX_GROUP_BYTES,
+        )
+        .ok()
+        .flatten()
     }
 
     fn open_spool(&self) -> Result<Box<dyn RequestSpool>, SpoolError> {
@@ -900,7 +912,9 @@ fn proceed(
         settings,
         password_confirms: mode == GateMode::Auth,
         mode,
-        caller_is_agent_account: is_agent_account(&loaded.rules.harnesses, passwd, live_uid),
+        caller_is_agent_account: is_agent_account(&loaded.rules, passwd, live_uid, &|| {
+            host.agent_group()
+        }),
         caller_is_service_harness: is_service_harness(
             &loaded.rules.harnesses,
             &caller.facts.classification,
@@ -1619,6 +1633,9 @@ args = [
         harness_freezes: Vec<String>,
         /// The labels the gate asked about.
         harness_freeze_asked: std::cell::RefCell<Vec<String>>,
+        /// The group database `agent_group` serves, and how often it was asked.
+        group: Option<Vec<u8>>,
+        group_asked: std::cell::Cell<usize>,
         /// The in-memory tree a remove-path walks.
         remove: xudo_sys::FakeRemoveFs,
         /// Make the fake unlink seam assert that a durable intent exists.
@@ -1858,6 +1875,8 @@ args = [
                 freeze_asked: std::cell::RefCell::new(Vec::new()),
                 harness_freezes: Vec::new(),
                 harness_freeze_asked: std::cell::RefCell::new(Vec::new()),
+                group: Some(b"xudo-agent:x:990:agent\n".to_vec()),
+                group_asked: std::cell::Cell::new(0),
                 remove: xudo_sys::FakeRemoveFs::new(),
                 assert_intent_before_unlink: false,
                 grow_before_walk: false,
@@ -1917,6 +1936,10 @@ args = [
                 .borrow_mut()
                 .push(label.to_owned());
             self.harness_freezes.iter().any(|frozen| frozen == label)
+        }
+        fn agent_group(&self) -> Option<Vec<u8>> {
+            self.group_asked.set(self.group_asked.get() + 1);
+            self.group.clone()
         }
         fn open_spool(&self) -> Result<Box<dyn RequestSpool>, SpoolError> {
             self.spool_opened.set(true);
@@ -2353,6 +2376,11 @@ args = [
         assert!(host.cgroups().is_ok());
         #[cfg(not(target_os = "linux"))]
         assert!(host.cgroups().is_err());
+        // The group database reads through the trust walk, or is absent.
+        #[cfg(not(target_os = "linux"))]
+        assert_eq!(host.agent_group(), None);
+        #[cfg(target_os = "linux")]
+        let _ = host.agent_group();
         // No test host has the gate installed as the executed file.
         assert!(
             host.gate_files()
@@ -5498,18 +5526,162 @@ outcome = "allow"
         assert_refused_with(&host, &spool, &exit, "gate_mode_not_an_enrolled_agent");
         assert_nothing_removed(&host, &spool);
     }
+
+    /// `host`'s policy with the registry faulted: no entries, a fault named.
+    fn fault_the_registry(host: &mut FakeHost) {
+        let policy = host.policy.as_mut().unwrap();
+        policy.rules.harnesses = xudo_policy::HarnessRegistry::empty();
+        policy.rules.registry_fault = Some("a way = \"session\" entry".to_owned());
+    }
+
+    #[test]
+    fn auth_refuses_an_agent_account_while_the_registry_faults() {
+        // Attack: a registry file root left broken empties the registry, and
+        // with it the list of agent accounts. A cron job of the agent's
+        // account then reaches `-auth` with a password it should not have and
+        // no reviewer's approval. The `xudo-agent` group still names it.
+        let mut request = ours();
+        request.attested_class = crate::request::AttestedClass::Human;
+        let spool = Rc::new(holding(&[(NONCE_A, request)]));
+        let mut host = FakeHost::new(&spool);
+        host.agent_has_the_callers_uid();
+        fault_the_registry(&mut host);
+        let exit = run(&mut host, &auth());
+        assert_refused_with(&host, &spool, &exit, "gate_mode_agent_without_approval");
+        assert_eq!(host.group_asked.get(), 1);
+    }
+
+    #[test]
+    fn auth_refuses_everyone_but_root_while_registry_and_group_both_fault() {
+        let mut request = ours();
+        request.attested_class = crate::request::AttestedClass::Human;
+        let spool = Rc::new(holding(&[(NONCE_A, request)]));
+        let mut host = FakeHost::new(&spool);
+        fault_the_registry(&mut host);
+        host.group = None;
+        let exit = run(&mut host, &auth());
+        assert_refused_with(&host, &spool, &exit, "gate_mode_agent_without_approval");
+    }
+
+    #[test]
+    fn a_human_outside_the_agent_group_keeps_the_password_path_while_the_registry_faults() {
+        let mut request = ours();
+        request.attested_class = crate::request::AttestedClass::Human;
+        let spool = Rc::new(holding(&[(NONCE_A, request)]));
+        let mut host = FakeHost::new(&spool);
+        fault_the_registry(&mut host);
+        let exit = run(&mut host, &auth());
+        assert_eq!(exec_calls(&host), 1, "{}", exit.message);
+        // A healthy registry answers by itself: the group is never read.
+        let mut request = ours();
+        request.attested_class = crate::request::AttestedClass::Human;
+        let spool = Rc::new(holding(&[(NONCE_A, request)]));
+        let mut host = FakeHost::new(&spool);
+        let _ = run(&mut host, &auth());
+        assert_eq!(host.group_asked.get(), 0);
+    }
+
+    /// Whether the gate refused `entry` under `mode` for the agent account,
+    /// with the registry naming the account or faulted, and nothing ran or
+    /// was removed when it did.
+    fn refused_for_the_agent_account(
+        entry: &PendingRequest,
+        rules: &LoadedRuleSet,
+        mode: GateMode,
+        faulted: bool,
+    ) -> Option<String> {
+        let (mut host, spool) =
+            host_running(xudo_sys::FakeGateFiles::running_as(mode), entry.clone());
+        let mut policy = remove_policy(GRANTED_REMOVE_RULE);
+        policy.rules = rules.clone();
+        host.policy = Ok(policy);
+        plant_tree(&mut host);
+        if entry.via == crate::request::Via::Harness {
+            host.cgroup_mode = FakeCgroupMode::Agent;
+            host.peers = agent_parent_peers();
+            host.syscalls = FakeSyscalls::new()
+                .with_cloexec(Ok(()))
+                .with_boot_id(Ok("abcdef01-2345-6789-abcd-ef0123456789".to_owned()));
+        }
+        if faulted {
+            fault_the_registry(&mut host);
+        }
+        let args = match mode {
+            GateMode::Auth => auth(),
+            GateMode::Nopass => nopass(),
+        };
+        let exit = run(&mut host, &args);
+        if exit.status == 0 || exec_calls(&host) > 0 {
+            return None;
+        }
+        assert!(host.remove.unlinked().is_empty(), "{}", exit.message);
+        assert!(consumed(&spool).is_empty(), "{}", exit.message);
+        Some(exit.message)
+    }
+
+    #[test]
+    fn every_refusal_of_an_agent_account_survives_a_registry_fault() {
+        let rules = remove_rules(GRANTED_REMOVE_RULE, &codex_registry());
+        let generation = rules.generation.id();
+        let mut run_entry = ours();
+        run_entry.attested_class = crate::request::AttestedClass::Human;
+        run_entry.generation = generation;
+        let mut confirmed = run_entry.clone();
+        confirmed.confirmed = true;
+        let mut remove = remove_entry(GRANTED_REMOVE_RULE, b"/srv/app/build/cache", false);
+        remove.generation = generation;
+        let mut watched_remove = remove.clone();
+        watched_remove.confirmed = true;
+        let harness = harness_remove_entry(generation, b"/srv/app/build/cache");
+        let cases = [
+            (&run_entry, GateMode::Auth),
+            (&confirmed, GateMode::Auth),
+            (&remove, GateMode::Auth),
+            (&watched_remove, GateMode::Auth),
+            (&harness, GateMode::Nopass),
+            (&harness, GateMode::Auth),
+            (&run_entry, GateMode::Nopass),
+        ];
+        let mut refusals = 0;
+        for (entry, mode) in cases {
+            let Some(enrolled) = refused_for_the_agent_account(entry, &rules, mode, false) else {
+                continue;
+            };
+            refusals += 1;
+            let faulted = refused_for_the_agent_account(entry, &rules, mode, true);
+            assert!(
+                faulted.is_some(),
+                "{mode:?} refused the enrolled account ({enrolled}) but ran under a fault"
+            );
+        }
+        // The table holds refusals, not only runs.
+        assert!(refusals >= 4, "{refusals}");
+    }
 }
 
 /// Whether `uid` is the account of a registered service harness.
+///
+/// While the registry faults its entries are gone, and an empty registry
+/// would name no account, so every refusal kept for an agent's account would
+/// lapse for every account at once. Then the `xudo-agent` group answers
+/// instead (`group` reads it): every non-root member, and every non-root
+/// caller if the group cannot be read, is an agent's account. A human outside
+/// the group keeps the password path; root is never an agent's account.
 fn is_agent_account(
-    registry: &xudo_policy::HarnessRegistry,
+    rules: &xudo_policy::LoadedRuleSet,
     passwd: &str,
     uid: Option<u32>,
+    group: &dyn Fn() -> Option<Vec<u8>>,
 ) -> bool {
+    if rules.registry_fault.is_some() {
+        return uid != Some(0)
+            && crate::policy::agent_group_member(uid, passwd, group().as_deref());
+    }
     let Some(uid) = uid else {
         return false;
     };
-    registry
+    rules
+        .harnesses
         .entries()
         .any(|entry| xudo_policy::passwd_uid(passwd, &entry.account) == Some(uid))
 }
@@ -5554,6 +5726,12 @@ mod agent_account_tests {
     const PASSWD: &str =
         "agent:x:1000:1000::/home/agent:/bin/sh\nalice:x:1001:1001::/home/alice:/bin/sh\n";
 
+    fn ruleset(registry: xudo_policy::HarnessRegistry) -> xudo_policy::LoadedRuleSet {
+        let mut rules = xudo_policy::load_policy(Vec::new(), &[]).unwrap();
+        rules.harnesses = registry;
+        rules
+    }
+
     #[test]
     fn the_account_of_a_service_harness_is_an_agent_account() {
         let registry = xudo_policy::HarnessRegistry::from_files([
@@ -5561,10 +5739,35 @@ mod agent_account_tests {
             ("claude.toml", CLAUDE),
         ])
         .unwrap();
-        assert!(is_agent_account(&registry, PASSWD, Some(1000)));
-        assert!(!is_agent_account(&registry, PASSWD, Some(1001)));
-        assert!(!is_agent_account(&registry, PASSWD, None));
-        let empty = xudo_policy::HarnessRegistry::empty();
-        assert!(!is_agent_account(&empty, PASSWD, Some(1000)));
+        let rules = ruleset(registry);
+        // A healthy registry never reads the group database.
+        let asked = std::cell::Cell::new(false);
+        let unread = || {
+            asked.set(true);
+            None
+        };
+        assert!(is_agent_account(&rules, PASSWD, Some(1000), &unread));
+        assert!(!is_agent_account(&rules, PASSWD, Some(1001), &unread));
+        assert!(!is_agent_account(&rules, PASSWD, None, &unread));
+        let empty = ruleset(xudo_policy::HarnessRegistry::empty());
+        assert!(!is_agent_account(&empty, PASSWD, Some(1000), &unread));
+        assert!(!asked.get());
+        assert_eq!(unread(), None);
+    }
+
+    #[test]
+    fn a_faulted_registry_names_the_agent_group_and_never_root() {
+        let mut rules = ruleset(xudo_policy::HarnessRegistry::empty());
+        rules.registry_fault = Some("broken".to_owned());
+        let group = || Some(b"xudo-agent:x:990:agent,root\n".to_vec());
+        assert!(is_agent_account(&rules, PASSWD, Some(1000), &group));
+        assert!(!is_agent_account(&rules, PASSWD, Some(1001), &group));
+        // Root, even listed, and even with no group database, is never one.
+        let root = "root:x:0:0::/root:/bin/sh\n";
+        assert!(!is_agent_account(&rules, root, Some(0), &group));
+        assert!(!is_agent_account(&rules, root, Some(0), &|| None));
+        // With nothing to judge by, every other caller is one.
+        assert!(is_agent_account(&rules, PASSWD, Some(1001), &|| None));
+        assert!(is_agent_account(&rules, PASSWD, None, &group));
     }
 }
