@@ -29,8 +29,12 @@
 //!   leak into the rendered text.
 //! * Bidirectional formatting characters: U+061C, U+200E, U+200F,
 //!   U+202A–U+202E, U+2066–U+2069.
-//! * Invisible or zero-width characters that enable spoofing: U+200B–U+200D,
-//!   U+2060, U+FEFF, U+00AD.
+//! * Everything that renders as nothing, or as blank space other than an
+//!   ASCII space: general categories `Cc`, `Cf`, `Co`, `Cn`, `Zl`, `Zp`, and
+//!   `Zs` (bar U+0020), `Default_Ignorable_Code_Point` (zero-width joiners,
+//!   variation selectors, the tag block U+E0000–U+E007F, U+034F), the Hangul
+//!   fillers, and U+2800 BRAILLE PATTERN BLANK. The exact set, with its
+//!   Unicode version, is the range table in `invisible.rs`.
 //!
 //! Flagged but kept: non-ASCII characters that resemble ASCII (a curated
 //! confusables table names what each resembles), and every other non-ASCII
@@ -39,7 +43,10 @@
 
 #![forbid(unsafe_code)]
 
+use std::cmp::Ordering;
 use std::fmt;
+
+mod invisible;
 
 /// Bounds on rendered size, so one entry cannot push the rest off screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -345,12 +352,23 @@ fn is_bidi_control(c: char) -> bool {
     )
 }
 
-/// Invisible or zero-width characters that enable visual spoofing.
+/// Characters that render as nothing (or as non-ASCII blank space), so text
+/// could hide behind them. Binary search over [`invisible::INVISIBLE`].
+///
+/// The table also covers controls and bidi formatting characters; [`strip`]
+/// tests those first so they keep their own, more specific, findings.
 fn is_invisible(c: char) -> bool {
-    matches!(
-        c,
-        '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}' | '\u{00AD}'
-    )
+    invisible::INVISIBLE
+        .binary_search_by(|&(lo, hi)| {
+            if hi < c {
+                Ordering::Less
+            } else if lo > c {
+                Ordering::Greater
+            } else {
+                Ordering::Equal
+            }
+        })
+        .is_ok()
 }
 
 /// Clamps to at most `max_lines` lines of at most `max_cols` characters.
@@ -671,6 +689,229 @@ mod tests {
         ];
         for finding in &findings {
             assert!(finding.to_string().len() > 10, "{finding:?}");
+        }
+    }
+
+    /// The code points named in the red-team finding, plus the tag-block
+    /// edges: each renders as nothing, so each is removed and counted.
+    const NAMED_INVISIBLES: [char; 14] = [
+        '\u{2028}',
+        '\u{3164}',
+        '\u{115F}',
+        '\u{2800}',
+        '\u{180E}',
+        '\u{034F}',
+        '\u{2064}',
+        '\u{FE0F}',
+        '\u{E0000}',
+        '\u{E0001}',
+        '\u{E0020}',
+        '\u{E0041}',
+        '\u{E007E}',
+        '\u{E007F}',
+    ];
+
+    fn assert_stripped_as_invisible(c: char) {
+        let label = format!("U+{:04X}", u32::from(c));
+        let clean = display_str(&format!("a{c}b"), wide());
+        assert_eq!(clean.text, "ab", "{label} survived");
+        assert_eq!(
+            clean.findings,
+            vec![Finding::Invisibles { count: 1 }],
+            "{label}"
+        );
+    }
+
+    fn assert_kept(c: char) {
+        let label = format!("U+{:04X}", u32::from(c));
+        let input = format!("a{c}b");
+        let clean = display_str(&input, wide());
+        assert_eq!(clean.text, input, "{label} was removed");
+        assert!(!clean.is_suspect(), "{label}");
+    }
+
+    #[test]
+    fn every_named_invisible_is_removed() {
+        for c in NAMED_INVISIBLES {
+            assert_stripped_as_invisible(c);
+        }
+        // Text hidden in tag characters (an invisible "rm") cannot ride along.
+        let clean = display_str("ok\u{E0001}\u{E0072}\u{E006D}\u{E007F}", wide());
+        assert_eq!(clean.text, "ok");
+        assert_eq!(clean.findings, vec![Finding::Invisibles { count: 4 }]);
+    }
+
+    #[test]
+    fn every_category_in_the_rule_is_removed() {
+        let samples = [
+            '\u{00A0}',
+            '\u{1680}',
+            '\u{2000}',
+            '\u{200A}',
+            '\u{202F}',
+            '\u{205F}',
+            '\u{3000}', // Zs other than SPACE
+            '\u{2029}', // Zp
+            '\u{0600}',
+            '\u{06DD}',
+            '\u{FFF9}',
+            '\u{110BD}',
+            '\u{13430}',
+            '\u{1D173}',
+            '\u{E0001}', // Cf
+            '\u{E000}',
+            '\u{F8FF}',
+            '\u{F0000}',
+            '\u{FFFFD}',
+            '\u{100000}',
+            '\u{10FFFD}', // Co
+            '\u{0378}',
+            '\u{FDD0}',
+            '\u{FFFE}',
+            '\u{FFFF}',
+            '\u{1FFFE}',
+            '\u{10FFFF}', // Cn
+            '\u{1160}',
+            '\u{FFA0}',
+            '\u{17B4}',
+            '\u{17B5}',
+            '\u{180B}',
+            '\u{180F}',
+            '\u{FE00}',
+            '\u{FFF0}',
+            '\u{1BCA0}',
+            '\u{E0100}',
+            '\u{E01EF}',
+            '\u{E0080}',
+            '\u{E0FFF}', // default-ignorable and variation selectors
+        ];
+        for c in samples {
+            assert_stripped_as_invisible(c);
+        }
+    }
+
+    #[test]
+    fn visible_neighbours_of_the_named_invisibles_are_kept() {
+        // Hand-checked against the UCD rather than derived from the table, so
+        // an off-by-one in the table fails here.
+        let visible = [
+            ' ',
+            'a',
+            '~',
+            '\u{00A1}',
+            '\u{00AC}',
+            '\u{00AE}',
+            '\u{034E}',
+            '\u{0350}',
+            '\u{115E}',
+            '\u{1161}',
+            '\u{1810}',
+            '\u{2027}',
+            '\u{2070}',
+            '\u{27FF}',
+            '\u{2801}',
+            '\u{3163}',
+            '\u{3165}',
+            '\u{FDCF}',
+            '\u{FDF0}',
+            '\u{FE10}',
+            '\u{FF9F}',
+            '\u{FFA1}',
+            '\u{FFFC}',
+            '\u{FFFD}',
+            '\u{1F600}',
+            '\u{4E2D}',
+            'é',
+            '\u{0430}',
+        ];
+        for c in visible {
+            assert_kept(c);
+        }
+    }
+
+    #[test]
+    fn the_table_is_sorted_merged_and_well_formed() {
+        let table = invisible::INVISIBLE;
+        assert!(!table.is_empty());
+        for &(lo, hi) in table {
+            assert!(lo <= hi, "{lo:?}..={hi:?}");
+        }
+        for pair in table.windows(2) {
+            let (_, prev_hi) = pair[0];
+            let (next_lo, _) = pair[1];
+            // Strictly after, with a gap: adjacent ranges would have merged.
+            let after = u32::from(prev_hi).checked_add(1).unwrap();
+            assert!(u32::from(next_lo) > after, "{prev_hi:?} then {next_lo:?}");
+        }
+        // ASCII space is the one space separator that stays.
+        assert!(!is_invisible(' '));
+        assert!(is_invisible('\u{0}'));
+        assert!(is_invisible(char::MAX));
+    }
+
+    #[test]
+    fn every_range_boundary_is_exact() {
+        for &(lo, hi) in invisible::INVISIBLE {
+            assert!(is_invisible(lo), "{lo:?}");
+            assert!(is_invisible(hi), "{hi:?}");
+            let below = u32::from(lo).checked_sub(1).and_then(char::from_u32);
+            if let Some(below) = below {
+                assert!(!is_invisible(below), "{below:?} below {lo:?}");
+            }
+            let above = u32::from(hi).checked_add(1).and_then(char::from_u32);
+            if let Some(above) = above {
+                assert!(!is_invisible(above), "{above:?} above {hi:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn controls_and_bidi_keep_their_own_findings_though_the_table_holds_them() {
+        assert!(is_invisible('\r') && is_invisible('\u{202E}'));
+        let clean = display_str("a\rb\u{202E}c\u{2028}d", wide());
+        assert_eq!(clean.text, "abcd");
+        assert_eq!(
+            clean.findings,
+            vec![
+                Finding::ControlChars { count: 1 },
+                Finding::BidiOverrides { count: 1 },
+                Finding::Invisibles { count: 1 },
+            ]
+        );
+    }
+
+    /// Every range edge and its outside neighbours: where an off-by-one lives.
+    fn edge_chars() -> Vec<char> {
+        let mut edges = Vec::new();
+        for &(lo, hi) in invisible::INVISIBLE {
+            edges.push(lo);
+            edges.push(hi);
+            edges.extend(u32::from(lo).checked_sub(1).and_then(char::from_u32));
+            edges.extend(u32::from(hi).checked_add(1).and_then(char::from_u32));
+        }
+        edges
+    }
+
+    proptest::proptest! {
+        /// No output character is in the invisible set, whatever the input.
+        #[test]
+        fn no_output_char_is_invisible(
+            chars in proptest::collection::vec(
+                proptest::prop_oneof![
+                    proptest::prelude::any::<char>(),
+                    proptest::sample::select(edge_chars()),
+                    proptest::sample::select(NAMED_INVISIBLES.to_vec()),
+                ],
+                0..64,
+            ),
+            max_cols in 1usize..80,
+        ) {
+            let input: String = chars.into_iter().collect();
+            let clean = display_str(&input, Limits { max_cols, max_lines: 64 });
+            for ch in clean.text.chars() {
+                let survived = ch != '\n' && is_invisible(ch);
+                proptest::prop_assert!(!survived, "{ch:?} survived in {clean:?}");
+            }
         }
     }
 }

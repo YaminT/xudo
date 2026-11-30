@@ -136,6 +136,18 @@ All notable changes to xudo are documented here. This project follows
   `a_relayed_stop_cannot_land_while_the_log_is_locked`). Refusals of `-nopass`
   with no entry count in the rate ledger like every other, so past 60 a minute
   they are coalesced and no longer appended.
+- `term-sanitize` (what `ido` shows a reviewer) now removes every character
+  that renders as nothing or as blank space, by rule rather than a list of
+  six: general categories `Cc`, `Cf`, `Co`, `Cn`, `Zl`, `Zp` and `Zs` (but
+  the plain space), `Default_Ignorable_Code_Point`, variation selectors, bidi
+  controls, the Hangul fillers and the braille blank, from the Unicode 16
+  tables. Before, U+2028, U+3164, U+115F, U+2800, U+180E, U+034F, U+2064,
+  U+FE0F and the tag characters U+E0000 to U+E007F passed with no finding, so
+  a harness could hide text in a reason, a working directory or an argument
+  from the reviewer. Display only: what runs is the stored argv, unchanged
+  (`every_named_invisible_is_removed`, `every_range_boundary_is_exact`,
+  `no_output_char_is_invisible`). NBSP, ideographic spaces and private-use
+  glyphs are now removed and reported too.
 - While the harness registry faults, the password gate still refuses an
   agent's account without a reviewer's approval. A faulted registry is empty,
   so it named no agent account and the `-auth` refusals for one lapsed; now
