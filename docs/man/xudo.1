@@ -717,14 +717,18 @@ and says
 .B disabled
 when the text is in place but that value turns the path off.
 .IP
-The shipped enrollment path uses a dedicated service account. The session way
-(a harness running in the human's own account) is parsed and loaded but has no
-start command. A session harness shares the human's uid: at
+The only enrollment path uses a dedicated service account. A registry entry
+with
+.B way = \(dqsession\(dq
+(a harness running in the human's own account) is refused at load, and the
+whole registry then fails closed. A harness sharing the human's uid cannot be
+separated from the human at
 .B kernel.yama.ptrace_scope=0
-a process of that uid can read a typed password,
+(a process of that uid can read a typed password, and
 .B xudo watch
-accepts a same-uid watcher on another tty, and a registry entry can name the
-human's account. Run harnesses as separate service accounts.
+accepts a same-uid watcher on another tty), and one person cannot review
+themselves. Run every harness as a separate service account
+.RB ( "xudo agent enrol" ).
 .IP
 .B \-\-agent\-path
 refuses while the live

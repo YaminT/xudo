@@ -10,13 +10,14 @@ The package and plain `xudo install` install only the password-authenticated
 gate rule. The passwordless agent path is off until an operator enrolls a
 service harness, grants it an exact rule, and explicitly runs
 `sudo xudo install --agent-path` on sudo or sudo-rs. OpenDoas does not support
-that opt-in path. Enrollment alone grants no command. The session way (a
-harness running in the human's own account) is parsed and loaded but has no
-start command. A session harness shares the human's uid: at
-`kernel.yama.ptrace_scope = 0`, a process of that uid can read a typed
-password, `xudo watch` accepts a same-uid watcher on another tty, and a
-registry entry can name the human's account. Run harnesses as separate service
-accounts. A service harness's own account is trusted exactly like the
+that opt-in path. Enrollment alone grants no command. A registry entry with
+`way = "session"` (a harness running in the human's own account) is refused
+at load, and the whole registry then fails closed. A harness sharing the
+human's uid cannot be separated from the human at
+`kernel.yama.ptrace_scope = 0` (a process of that uid can read a typed
+password, and `xudo watch` accepts a same-uid watcher on another tty), and one
+person cannot review themselves. Run every harness as a separate service
+account (`xudo agent enrol`). A service harness's own account is trusted exactly like the
 harness: a process of that account outside the unit (an SSH key login, a cron
 or at job, a lingering user manager) is not in the scope, but it can edit the
 harness's home directory and configuration, or kill the harness so the unit

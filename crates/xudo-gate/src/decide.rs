@@ -121,9 +121,9 @@ pub struct GateContext {
     /// the lineage gave: a process of the account that left its scope reads
     /// as a human, and the password it passed PAM with is not a human's.
     pub caller_is_agent_account: bool,
-    /// Whether the caller is a live enrolled agent whose registry entry is
-    /// `way = "service"`. Only such a harness runs without a password: a
-    /// session harness runs as a person, who can type it.
+    /// Whether the caller is a live enrolled agent whose label the gate's own
+    /// registry still names. Only such a harness, a service under its own
+    /// account, runs without a password.
     pub caller_is_service_harness: bool,
     /// Whether the live `kernel.yama.ptrace_scope` keeps the harness's own
     /// account from attaching to it: 1, 2 or 3, read by the gate itself
@@ -257,7 +257,8 @@ pub enum ModeRefusal {
     /// is in the group that may run `-auth` and PAM is not the boundary.
     #[error("an enrolled agent cannot pass the password gate without a recorded human approval")]
     AgentWithoutApproval,
-    /// The live enrolled agent's registry entry is not `way = "service"`.
+    /// The gate's own registry no longer names the live enrolled agent's
+    /// label (every registered harness is a service).
     #[error("only a service harness runs without a password")]
     NotAServiceHarness,
     /// The live `kernel.yama.ptrace_scope` is 0, missing or unreadable: any
@@ -722,8 +723,8 @@ fn require_mode(
 }
 
 /// The `-nopass` half of [`require_mode`]. `service` is
-/// [`GateContext::caller_is_service_harness`]: an entry the broker would never
-/// mint for a session-way harness is refused here too.
+/// [`GateContext::caller_is_service_harness`]: an entry for a label the gate's
+/// own registry does not name is refused here too.
 fn require_live_harness(
     pending: &PendingRequest,
     caller: &GateCaller,
@@ -2757,11 +2758,10 @@ args = [
     }
 
     #[test]
-    fn the_gate_refuses_a_hand_built_harness_entry_for_a_session_way_agent() {
-        // Attack: a session-way harness (it runs as a person) holds a grant,
-        // and a harness entry for it reaches `-nopass` though the broker would
-        // never mint one. The gate's own reading of the registry refuses it.
-        let session = GateContext {
+    fn the_gate_refuses_a_harness_entry_for_a_label_its_registry_does_not_name() {
+        // Attack: a harness entry reaches `-nopass` for a caller whose label
+        // the gate's own registry does not name. The gate refuses it.
+        let unregistered = GateContext {
             caller_is_service_harness: false,
             ..nopass_context()
         };
@@ -2769,7 +2769,7 @@ args = [
             &grant_rules(),
             &live_agent(77, "claude-code", 44),
             Some(&harness_entry(77)),
-            session,
+            unregistered,
         )
         .unwrap_err();
         assert_eq!(refusal.code(), "gate_mode_not_a_service_harness");
@@ -2785,7 +2785,7 @@ args = [
             ),
             Err(ModeRefusal::NotAServiceHarness)
         );
-        // Both faults at once: the grant check comes first, so a session-way
+        // Both faults at once: the registry check comes first, so such an
         // entry at an open scope is named for what it is, not for the scope.
         let both = GateContext {
             caller_is_service_harness: false,

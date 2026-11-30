@@ -1,26 +1,21 @@
 //! The committed session-record format shared with the cgroup attestor.
 //!
-//! Only committed names are read: `pending-*` records describe an adoption in
-//! progress and are never authority. Keeping this parser pure lets xudo-sys
-//! refuse malformed or stale records without trusting a path name.
+//! Only `svc-<label>` names are read: `pending-*` records describe an
+//! adoption in progress, and an `agent-<hex>` record would describe a session
+//! scope, a way the registry refuses; neither is ever authority. Keeping this
+//! parser pure lets xudo-sys refuse malformed or stale records without
+//! trusting a path name.
 
 use serde::Deserialize;
 use xudo_policy::{HarnessRegistry, HarnessWay, passwd_uid};
 use xudo_sys::{RecordIdentity, ScopeKind};
 
-/// The longest a `session`-way record may live, in milliseconds: twelve hours.
-///
-/// A person starts a session, so it expires. Only a `service` record, written
-/// by the unit's own start and removed by its stop, may name no deadline.
-pub const SESSION_MAX_LIFETIME_MS: u64 = 12 * 60 * 60 * 1000;
-
 /// The deadline of a service record: the unit's stop removes the record, so
-/// the clock never does. Accepted for `way = service` and for nothing else.
+/// the clock never does.
 pub const NO_DEADLINE: u64 = u64::MAX;
 
-/// Parsed contents of a committed record: `/run/xudo/sessions/agent-<n>` for
-/// a session scope, `/run/xudo/sessions/svc-<label>` for an enrolled service
-/// (record version 2).
+/// Parsed contents of a committed record, `/run/xudo/sessions/svc-<label>`
+/// for an enrolled service (record version 2).
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct SessionRecord {
@@ -28,7 +23,7 @@ pub struct SessionRecord {
     pub uid: u32,
     /// The root-registered harness label.
     pub label: String,
-    /// How root registered the harness.
+    /// How root registered the harness: `service`, the only way that parses.
     pub way: HarnessWay,
     /// Hash of the exact registry entry this record names.
     pub registry_entry_hash: String,
@@ -57,19 +52,12 @@ pub fn parse_session_record(
     if uid == 0 {
         return None;
     }
-    let form = committed_name(name)?;
+    let label = committed_label(name)?;
     let record: SessionRecord = serde_json::from_slice(bytes).ok()?;
     // The label in the unit name, the record and the registry entry must be
-    // the same one, and only a service has a unit of its own.
-    if let NameForm::Service(label) = form
-        && (record.label != label || record.way != HarnessWay::Service)
-    {
-        return None;
-    }
-    if !deadline_is_allowed(&record, &form) {
-        return None;
-    }
-    if record.uid != uid
+    // the same one.
+    if record.label != label
+        || record.uid != uid
         || record.boot_id != boot_id
         || record.created_at_boottime_ms > now_boottime_ms
         || record.deadline <= now_boottime_ms
@@ -83,23 +71,6 @@ pub fn parse_session_record(
         return None;
     }
     Some(record)
-}
-
-/// A scope's record expires within twelve hours of its creation, whatever
-/// its `way` says: a scope has no stop hook to remove its record. The absent
-/// deadline, or a longer one, belongs to a service unit's record alone, whose
-/// `ExecStopPost` voids it. The name decides, never a field inside the record.
-fn deadline_is_allowed(record: &SessionRecord, form: &NameForm<'_>) -> bool {
-    match form {
-        NameForm::Service(_) => true,
-        NameForm::Scope => {
-            record.deadline != NO_DEADLINE
-                && record
-                    .deadline
-                    .saturating_sub(record.created_at_boottime_ms)
-                    <= SESSION_MAX_LIFETIME_MS
-        }
-    }
 }
 
 fn valid_hash(hash: &str) -> bool {
@@ -144,13 +115,7 @@ pub fn record_identity_registered(
 ) -> Option<RecordIdentity> {
     let record = parse_session_record(bytes, name, uid, boot_id, now_boottime_ms)?;
     let resolve = |account: &str| passwd_uid(passwd, account);
-    if !registry.attests(
-        &record.label,
-        record.way,
-        &record.registry_entry_hash,
-        uid,
-        &resolve,
-    ) {
+    if !registry.attests(&record.label, &record.registry_entry_hash, uid, &resolve) {
         return None;
     }
     record_identity(bytes, name, uid, boot_id, now_boottime_ms)
@@ -172,33 +137,17 @@ pub fn attested_harness_label(
         return None;
     }
     let resolve = |account: &str| passwd_uid(passwd, account);
-    if !registry.attests(
-        &record.label,
-        record.way,
-        &record.registry_entry_hash,
-        uid,
-        &resolve,
-    ) {
+    if !registry.attests(&record.label, &record.registry_entry_hash, uid, &resolve) {
         return None;
     }
     Some(record.label)
 }
 
-/// The two committed names that carry authority.
-enum NameForm<'a> {
-    /// `agent-<32 hex>`: a session scope.
-    Scope,
-    /// `svc-<label>`: the unit `xudo-agent@<label>.service`.
-    Service(&'a str),
-}
-
-fn committed_name(name: &str) -> Option<NameForm<'_>> {
-    if let Some(label) = name.strip_prefix(xudo_sys::SERVICE_RECORD_PREFIX) {
-        return xudo_policy::valid_harness_label(label).then_some(NameForm::Service(label));
-    }
-    let suffix = name.strip_prefix("agent-")?;
-    (suffix.len() == 32 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        .then_some(NameForm::Scope)
+/// The label of the one committed name that carries authority, `svc-<label>`
+/// for the unit `xudo-agent@<label>.service`. Any other name has none.
+fn committed_label(name: &str) -> Option<&str> {
+    name.strip_prefix(xudo_sys::SERVICE_RECORD_PREFIX)
+        .filter(|label| xudo_policy::valid_harness_label(label))
 }
 
 #[cfg(test)]
@@ -207,7 +156,8 @@ mod tests {
 
     use super::*;
 
-    const NAME: &str = "agent-0123456789abcdef0123456789abcdef";
+    const NAME: &str = "svc-codex";
+    const SCOPE_NAME: &str = "agent-0123456789abcdef0123456789abcdef";
     const RECORD: &str = r#"{"uid":1000,"label":"codex","way":"service","registry_entry_hash":"0000000000000000000000000000000000000000000000000000000000000000","boot_id":"boot-a","created_at_boottime_ms":20,"deadline":200,"pid":42,"starttime":71,"cgroup_id":9001}"#;
     const SERVICE: &str = "label = \"codex\"\nway = \"service\"\naccount = \"agent\"\nreviewers = [\"alice\"]\nmax-sessions = 4\n";
 
@@ -274,10 +224,12 @@ mod tests {
     }
 
     #[test]
-    fn a_pending_or_watch_name_never_parses_as_authority() {
+    fn a_pending_watch_or_session_scope_name_never_parses_as_authority() {
         for name in [
             "pending-agent-0123456789abcdef0123456789abcdef",
+            "pending-svc-codex",
             "watch-0123456789abcdef0123456789abcdef",
+            SCOPE_NAME,
         ] {
             assert!(parse_session_record(RECORD.as_bytes(), name, 1000, "boot-a", 0).is_none());
         }
@@ -429,35 +381,54 @@ mod tests {
     }
 
     #[test]
-    fn a_session_record_with_no_deadline_is_refused() {
-        let forever = with_way_and_deadline("session", NO_DEADLINE);
-        assert!(parse_session_record(forever.as_bytes(), NAME, 1000, "boot-a", 199).is_none());
-        // Not even by its other way of spelling "very far away".
-        let far = with_way_and_deadline("session", NO_DEADLINE - 1);
-        assert!(parse_session_record(far.as_bytes(), NAME, 1000, "boot-a", 199).is_none());
-    }
-
-    #[test]
-    fn a_scope_name_with_the_service_way_and_no_deadline_is_refused() {
-        // The name decides, not the record's own `way`: a scope has no stop
-        // hook to remove a record that never expires.
-        for deadline in [NO_DEADLINE, 20 + SESSION_MAX_LIFETIME_MS + 1] {
-            let record = with_way_and_deadline("service", deadline);
+    fn a_stray_session_scope_record_grants_nothing() {
+        // A record root left under `agent-<hex>`, valid in every field and
+        // naming the current registry entry, is no scope's authority any more.
+        const PASSWD: &str = "agent:x:1000:1000:agent:/home/agent:/bin/sh\n";
+        let (bytes, registry) = registered_record(4);
+        assert!(
+            record_identity_registered(
+                bytes.as_bytes(),
+                SERVICE_NAME,
+                1000,
+                "boot-a",
+                199,
+                &registry,
+                PASSWD
+            )
+            .is_some()
+        );
+        for deadline in [200, NO_DEADLINE] {
+            let stray = bytes.replace("\"deadline\":200", &format!("\"deadline\":{deadline}"));
             assert!(
-                parse_session_record(record.as_bytes(), NAME, 1000, "boot-a", 199).is_none(),
-                "{deadline}"
+                parse_session_record(stray.as_bytes(), SCOPE_NAME, 1000, "boot-a", 199).is_none()
+            );
+            assert!(record_identity(stray.as_bytes(), SCOPE_NAME, 1000, "boot-a", 199).is_none());
+            assert!(
+                record_identity_registered(
+                    stray.as_bytes(),
+                    SCOPE_NAME,
+                    1000,
+                    "boot-a",
+                    199,
+                    &registry,
+                    PASSWD
+                )
+                .is_none()
             );
         }
-        let capped = with_way_and_deadline("service", 20 + SESSION_MAX_LIFETIME_MS);
-        assert!(parse_session_record(capped.as_bytes(), NAME, 1000, "boot-a", 199).is_some());
     }
 
     #[test]
-    fn a_session_record_must_expire_within_twelve_hours() {
-        let at_limit = with_way_and_deadline("session", 20 + SESSION_MAX_LIFETIME_MS);
-        let past_limit = with_way_and_deadline("session", 20 + SESSION_MAX_LIFETIME_MS + 1);
-        assert!(parse_session_record(at_limit.as_bytes(), NAME, 1000, "boot-a", 199).is_some());
-        assert!(parse_session_record(past_limit.as_bytes(), NAME, 1000, "boot-a", 199).is_none());
+    fn a_session_way_record_is_refused_under_any_name() {
+        let session = with_way_and_deadline("session", 200);
+        for name in [SERVICE_NAME, SCOPE_NAME] {
+            assert!(
+                parse_session_record(session.as_bytes(), name, 1000, "boot-a", 199).is_none(),
+                "{name}"
+            );
+        }
+        assert!(serde_json::from_slice::<SessionRecord>(session.as_bytes()).is_err());
     }
 
     #[test]
@@ -467,14 +438,6 @@ mod tests {
         );
         assert!(
             parse_session_record(RECORD.as_bytes(), SERVICE_NAME, 1000, "boot-a", 199).is_some()
-        );
-    }
-
-    #[test]
-    fn a_service_unit_name_never_carries_a_session_record() {
-        let session = with_way_and_deadline("session", 200);
-        assert!(
-            parse_session_record(session.as_bytes(), SERVICE_NAME, 1000, "boot-a", 199).is_none()
         );
     }
 
@@ -514,22 +477,17 @@ mod tests {
 
         proptest! {
             #[test]
-            fn only_a_service_record_outlives_twelve_hours_or_names_no_deadline(
+            fn only_a_live_service_record_under_its_unit_name_parses(
                 created in 0u64..1_000_000,
                 deadline in prop_oneof![any::<u64>(), Just(NO_DEADLINE), 0u64..100_000_000],
                 session in any::<bool>(),
+                scope in any::<bool>(),
             ) {
                 let way = if session { "session" } else { "service" };
                 let bytes = record_with(way, created, deadline);
-                let name = if session { NAME } else { "svc-codex" };
+                let name = if scope { SCOPE_NAME } else { "svc-codex" };
                 let parsed = parse_session_record(bytes.as_bytes(), name, 1000, "boot-a", created);
-                if let Some(record) = parsed {
-                    prop_assert!(record.deadline > created);
-                    if session {
-                        prop_assert!(record.deadline != NO_DEADLINE);
-                        prop_assert!(record.deadline.saturating_sub(created) <= SESSION_MAX_LIFETIME_MS);
-                    }
-                }
+                prop_assert_eq!(parsed.is_some(), !session && !scope && deadline > created);
             }
 
             #[test]

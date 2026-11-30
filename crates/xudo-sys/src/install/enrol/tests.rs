@@ -1253,8 +1253,9 @@ fn a_membership_that_cannot_be_removed_keeps_the_registry_entry() {
 }
 
 #[test]
-fn remove_of_an_entry_with_no_account_takes_no_membership_out() {
-    // A hand-marked session entry names users, not an account.
+fn remove_refuses_a_session_way_entry_before_stopping_anything() {
+    // A hand-marked session entry: it does not load, so remove stops before
+    // the unit, the drop-in, any membership or the entry itself.
     let machine = Machine::root().with_file(
         "/etc/xudo/harnesses.d/codex.toml",
         &format!(
@@ -1265,14 +1266,28 @@ fn remove_of_an_entry_with_no_account_takes_no_membership_out() {
         "/etc/group".to_owned(),
         "root:x:0:\nxudo:x:55:alice\n".to_owned(),
     );
-    remove_agent("codex", &machine, &machine).unwrap();
+    let error = remove_agent("codex", &machine, &machine).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains(xudo_policy::harness::SESSION_WAY_REFUSED),
+        "{error}"
+    );
     assert!(
         !machine
             .calls()
             .iter()
-            .any(|c| c.starts_with("remove_member"))
+            .any(|c| c.starts_with("remove_member") || c.starts_with("systemctl")),
+        "{:?}",
+        machine.calls()
     );
     assert_eq!(machine.members("xudo"), ["alice"]);
+    assert!(
+        machine
+            .files
+            .borrow()
+            .contains_key("/etc/xudo/harnesses.d/codex.toml")
+    );
 }
 
 #[test]

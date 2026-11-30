@@ -453,7 +453,11 @@ fn enrol_refuses_an_account_used_by_another_label() {
             label: "claude".to_owned()
         }
     );
-    // Listed as a session user of another label is the same thing.
+}
+
+#[test]
+fn enrol_refuses_while_the_registry_holds_a_session_way_entry() {
+    let mut facts = facts();
     facts.registry = vec![(
         "dev.toml".to_owned(),
         "label = \"dev\"\nway = \"session\"\nusers = [\"agent\"]\nreviewers = [\"bob\"]\nmax-sessions = 1\n"
@@ -461,10 +465,10 @@ fn enrol_refuses_an_account_used_by_another_label() {
     )];
     assert_eq!(
         refusal(&request(), &facts),
-        Refusal::AccountInUse {
-            account: "agent".to_owned(),
-            label: "dev".to_owned()
-        }
+        Refusal::Registry(
+            "harness file dev.toml: the session way is not supported: run the harness as a separate service account (xudo agent enrol)"
+                .to_owned()
+        )
     );
 }
 
@@ -591,7 +595,15 @@ fn a_hostile_argument_cannot_leave_its_quotes() {
 }
 
 #[test]
-fn list_shows_service_entries_and_skips_sessions() {
+fn list_shows_service_entries_and_refuses_a_session_way_file() {
+    assert_eq!(
+        listed(&[other_harness()]).unwrap(),
+        vec![Listed {
+            label: "claude".to_owned(),
+            account: "claude".to_owned(),
+            reviewers: vec!["bob".to_owned()],
+        }]
+    );
     let files = vec![
         other_harness(),
         (
@@ -601,12 +613,11 @@ fn list_shows_service_entries_and_skips_sessions() {
         ),
     ];
     assert_eq!(
-        listed(&files).unwrap(),
-        vec![Listed {
-            label: "claude".to_owned(),
-            account: "claude".to_owned(),
-            reviewers: vec!["bob".to_owned()],
-        }]
+        listed(&files).unwrap_err(),
+        Refusal::Registry(
+            "harness file dev.toml: the session way is not supported: run the harness as a separate service account (xudo agent enrol)"
+                .to_owned()
+        )
     );
     assert!(matches!(
         listed(&[("x.toml".to_owned(), "x".to_owned())]).unwrap_err(),

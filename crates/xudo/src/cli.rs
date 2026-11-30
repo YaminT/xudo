@@ -3532,6 +3532,40 @@ args = [{ name = "verb", matcher = { literal = "status" } }]
     }
 
     #[test]
+    fn check_refuses_a_session_way_registry_entry_with_the_fixed_text() {
+        let root = unique_dir("cli-check-session-way");
+        let _ = std::fs::remove_dir_all(&root);
+        let rules = root.join("rules.d");
+        let harnesses = root.join("harnesses.d");
+        std::fs::create_dir_all(&rules).unwrap();
+        std::fs::create_dir_all(&harnesses).unwrap();
+        std::fs::write(
+            harnesses.join("claude.toml"),
+            "label = \"claude\"\nway = \"session\"\nusers = [\"alice\"]\nreviewers = [\"bob\"]\nmax-sessions = 1\n",
+        )
+        .unwrap();
+        let fixture = Fixture { dir: rules };
+        let (code, out, err) = fixture.run(&["--output", "json", "check"]);
+        assert_eq!(code, ExitCode::LintError, "{out}{err}");
+        let parsed: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let messages = parsed["lint"]["harness_lints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item["message"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(messages.contains("no harness is armed"), "{messages}");
+        assert!(
+            messages.contains(
+                "harness file claude.toml: the session way is not supported: run the harness as a separate service account (xudo agent enrol)"
+            ),
+            "{messages}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn check_refuses_a_rule_naming_an_unregistered_harness_and_a_faulted_registry() {
         let root = unique_dir("cli-check-unregistered");
         let _ = std::fs::remove_dir_all(&root);

@@ -53,7 +53,7 @@ use xudo_audit::Approval;
 use xudo_gate::request::{
     AttestedClass, BoottimeMillis, PendingRequest, REQUEST_SCHEMA_VERSION, is_boot_id, is_nonce,
 };
-use xudo_policy::{CallerFacts, Classification, Decision, HarnessRegistry, HarnessWay, Verdict};
+use xudo_policy::{CallerFacts, Classification, Decision, HarnessRegistry, Verdict};
 use xudo_sys::{
     Authorized, Entropy, PeerCalls, ProcFile, Spool, SpoolError, StatusUids, SysError, Syscalls,
     TEMP_PREFIX, parse_stat, parse_status_uids, ptrace_contained,
@@ -150,7 +150,7 @@ pub enum ExecPath {
 /// Which gate a run question's decision is minted for.
 ///
 /// `Harness` only when every fact holds: the caller is an enrolled agent whose
-/// registry entry is `way = "service"`, the kernel handed over its pidfd from the socket, the pidfd held it while it
+/// label the registry still names, the kernel handed over its pidfd from the socket, the pidfd held it while it
 /// was read, its namespaces are the broker's, its scope is a live one, and
 /// the decision is a plain allow whose grant is the action it cites. Anything
 /// weaker keeps the password path, or refuses a service harness. Where all
@@ -179,11 +179,9 @@ pub fn exec_path(
     let granted = decision.verdict == Verdict::Allow
         && decision.harness_grant.is_some()
         && decision.harness_grant == decision.action;
-    // Only a service harness runs without a password: a session harness runs
-    // as a person, who can type it, and keeps the password path.
-    let service = registry
-        .get(agent_id)
-        .is_some_and(|entry| entry.way == HarnessWay::Service);
+    // Only a harness the registry still names runs without a password. Every
+    // registered harness is a service: a `way = "session"` file does not load.
+    let service = registry.get(agent_id).is_some();
     if live && granted && service {
         if !ptrace_contained(&syscalls.ptrace_scope()) {
             return ExecPath::PtraceScopeOpen;

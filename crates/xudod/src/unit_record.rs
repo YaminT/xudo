@@ -34,7 +34,7 @@ use std::ffi::OsString;
 use std::path::Path;
 
 use thiserror::Error;
-use xudo_policy::{HarnessWay, passwd_uid};
+use xudo_policy::passwd_uid;
 use xudo_sys::{
     CgroupCalls, Clock, EnvFileProbe, EnvFiles, HostCgroup, HostClock, HostEnvFiles, HostOwn,
     HostSyscalls, OwnFacts, ProcRef, ProcSource, Spool, SpoolDir, SpoolError, SysError, Syscalls,
@@ -291,14 +291,10 @@ pub fn record(env: &Env<'_>, label: &str) -> Result<(), UnitRecordError> {
     let registry = &loaded.rules.harnesses;
     let entry = registry
         .get(label)
-        .filter(|entry| entry.way == HarnessWay::Service)
         .ok_or_else(|| UnitRecordError::NotAService {
             label: label.to_owned(),
         })?;
-    let uid = entry
-        .account
-        .as_deref()
-        .and_then(|account| passwd_uid(&loaded.passwd, account))
+    let uid = passwd_uid(&loaded.passwd, &entry.account)
         .filter(|uid| *uid != 0)
         .ok_or_else(|| UnitRecordError::NoAccount {
             label: label.to_owned(),
@@ -404,7 +400,7 @@ mod tests {
     use std::os::fd::BorrowedFd;
 
     use xudo_gate::policy::{LoadedPolicy, PolicyError};
-    use xudo_policy::{HarnessRegistry, RuleFile, load_rule_files};
+    use xudo_policy::{HarnessRegistry, HarnessWay, RuleFile, load_rule_files};
     use xudo_sys::{
         EnvFileProbe, FakeEnvFiles, FakeOwn, FakeSpool, FakeSyscalls, FixedClock, MapSource,
         ScopeFacts, SpoolCall, unit_dir_name,
@@ -417,7 +413,6 @@ mod tests {
     const PASSWD: &str = "root:x:0:0:root:/root:/bin/sh\nagent:x:1001:1001::/home/agent:/bin/sh\n";
     const CODEX: &str = "label = \"codex\"\nway = \"service\"\naccount = \"agent\"\nreviewers = [\"alice\"]\nmax-sessions = 4\n";
     const CLAUDE: &str = "label = \"claude\"\nway = \"service\"\naccount = \"agent\"\nreviewers = [\"alice\"]\nmax-sessions = 4\n";
-    const SESSION: &str = "label = \"codex\"\nway = \"session\"\nusers = [\"alice\"]\nreviewers = [\"bob\"]\nmax-sessions = 4\n";
 
     const RULES: &str = r#"
 [[action]]
@@ -935,7 +930,7 @@ args = [
         let not_a_service = UnitRecordError::NotAService {
             label: "codex".to_owned(),
         };
-        for files in [vec![], vec![CLAUDE], vec![SESSION]] {
+        for files in [vec![], vec![CLAUDE]] {
             let world = World {
                 policy: Policy {
                     files,

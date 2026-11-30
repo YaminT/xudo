@@ -724,7 +724,7 @@ mod tests {
         }
 
         fn scope_names(&self) -> Result<Vec<String>, SysError> {
-            Ok(vec!["agent-0123456789abcdef0123456789abcdef".to_owned()])
+            Ok(vec!["svc-codex".to_owned()])
         }
     }
 

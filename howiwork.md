@@ -58,7 +58,7 @@ missing state, or error fails closed.
 
 ## Harness enrollment and passwordless execution
 
-The shipped enrollment path is the **service way**. An operator runs
+The only enrollment path is the **service way**. An operator runs
 `sudo xudo agent enrol LABEL --account ACCOUNT --reviewer USER -- PROGRAM ARGS`
 for an existing dedicated account. Enrollment checks the account and its
 privilege paths, then creates a root-owned registry record, a systemd service
@@ -84,12 +84,13 @@ nothing, and `xudo doctor` shows the agent path as `disabled`. Root-created
 cgroups and registry state are the authentication basis; display names are
 not.
 
-The session way (a harness running in the human's own account) is parsed and
-loaded, but has no start command. A session harness shares the human's uid:
-with `kernel.yama.ptrace_scope = 0`, a process of that uid can read a typed
-password, `xudo watch` accepts a same-uid watcher on another tty, and a session
-registry entry can name the human's account. Run harnesses as separate service
-accounts. At a live value of 0, `--raise-ptrace-scope` writes only a sysctl
+A registry entry with `way = "session"` (a harness running in the human's own
+account) is refused at load: the whole registry then fails closed as a
+registry fault and no harness is armed. A harness sharing the human's uid
+cannot be separated from the human at `kernel.yama.ptrace_scope = 0` (a process
+of that uid can read a typed password, and `xudo watch` accepts a same-uid
+watcher on another tty), and one person cannot review themselves. Run every
+harness as a separate service account (`xudo agent enrol`). At a live value of 0, `--raise-ptrace-scope` writes only a sysctl
 drop-in and leaves the agent path off; it takes effect only after
 `sudo sysctl --system` or reboot, and then `sudo xudo install --agent-path`
 turns the path on.

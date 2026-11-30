@@ -940,6 +940,30 @@ max-entries = 10
     }
 
     #[test]
+    fn a_session_way_registry_file_withholds_every_label_with_the_fixed_text() {
+        // Beside a good service entry: the whole registry fails closed.
+        let session = HarnessFile {
+            name: b"dev.toml".to_vec(),
+            bytes: b"label = \"dev\"\nway = \"session\"\nusers = [\"bob\"]\nreviewers = [\"carol\"]\nmax-sessions = 1\n".to_vec(),
+        };
+        let action =
+            ONE_ACTION.replace("exe =", "harness = [\"codex\"]\noutcome = \"allow\"\nexe =");
+        let action = action.replace("/usr/bin/systemctl", "/usr/bin/xudo-demo");
+        let loaded = load_policy(
+            vec![file("10-a.toml", &action)],
+            &[harness_file("codex", "agent", 4), session],
+        )
+        .unwrap();
+        assert!(loaded.harnesses.is_empty());
+        assert_eq!(
+            loaded.registry_fault.as_deref(),
+            Some(
+                "harness file dev.toml: the session way is not supported: run the harness as a separate service account (xudo agent enrol)"
+            )
+        );
+    }
+
+    #[test]
     fn an_unreadable_registry_withholds_every_label_and_names_why() {
         let action =
             ONE_ACTION.replace("exe =", "harness = [\"codex\"]\noutcome = \"allow\"\nexe =");

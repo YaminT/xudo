@@ -24,7 +24,36 @@ the registry empty and is reported as a registry fault (in
 .BR "xudo doctor" ,
 and in the evidence of every decision record): the rules still load, so a human
 keeps the password path, and no harness is armed for anyone. Removing a file
-disarms its harness the same way. Account names are resolved from
+disarms its harness the same way.
+.PP
+A registry file has exactly the keys
+.BR label ,
+.BR way ,
+.BR account ,
+.B reviewers
+and
+.BR max\-sessions .
+.B way
+must be
+.BR \(dqservice\(dq :
+the harness runs as its own
+.BR account ,
+which no reviewer of any harness may be.
+A file with
+.B way = \(dqsession\(dq
+(a harness in the human's own account) is refused at load with
+\(lqthe session way is not supported: run the harness as a separate service
+account (xudo agent enrol)\(rq, and the registry is then a registry fault:
+a harness sharing the human's uid cannot be separated from the human at
+.BR kernel.yama.ptrace_scope=0 ,
+and one person cannot review themselves.
+.B max\-sessions
+(1 to 1024) is required, stored and hashed into the entry, and enforced by
+nothing; it stays so files
+.B xudo agent enrol
+already wrote still load.
+.PP
+Account names are resolved from
 .I /etc/passwd
 only (no NSS); a line whose uid does not parse is skipped, as glibc does. A missing or changed registration invalidates records that name
 the old entry.

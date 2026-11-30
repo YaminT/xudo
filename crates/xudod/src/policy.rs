@@ -88,7 +88,6 @@ pub fn classify_with_registry(
                             let resolve = |name: &str| passwd_uid(passwd, name);
                             registry.attests(
                                 &record.label,
-                                record.way,
                                 &record.registry_entry_hash,
                                 identity.uid,
                                 &resolve,

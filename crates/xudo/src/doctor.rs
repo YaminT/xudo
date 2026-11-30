@@ -2636,6 +2636,35 @@ mod tests {
     }
 
     #[test]
+    fn doctor_reports_a_session_way_entry_as_a_registry_fault() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("target")
+            .join("test-tmp")
+            .join("doctor-session-way");
+        let _ = std::fs::remove_dir_all(&dir);
+        let rules = dir.join("rules.d");
+        std::fs::create_dir_all(&rules).unwrap();
+        std::fs::create_dir_all(dir.join("harnesses.d")).unwrap();
+        std::fs::write(
+            dir.join("harnesses.d/claude.toml"),
+            "label = \"claude\"\nway = \"session\"\nusers = [\"alice\"]\nreviewers = [\"bob\"]\nmax-sessions = 1\n",
+        )
+        .unwrap();
+        let loaded = LoadedRules::from_dir(&rules).unwrap();
+        assert!(loaded.harnesses().is_empty());
+        let report = ruleset(&rules, Ok(&loaded), None);
+        assert_eq!(
+            report.registry_fault.as_deref(),
+            Some(
+                "harness file claude.toml: the session way is not supported: run the harness as a separate service account (xudo agent enrol)"
+            )
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn doctor_reports_a_registry_fault_and_a_passwd_fault() {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("..")

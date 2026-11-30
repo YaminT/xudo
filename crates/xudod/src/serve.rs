@@ -11779,20 +11779,16 @@ outcome = "allow"
             &files,
         )
         .unwrap();
-        let (way, entry_hash) = match harness {
-            Some(text) => {
-                let registry =
-                    xudo_policy::HarnessRegistry::from_files([("codex.toml", text)]).unwrap();
-                let entry = registry.get("codex").unwrap();
-                let way = if entry.way == xudo_policy::HarnessWay::Service {
-                    "service"
-                } else {
-                    "session"
-                };
-                (way, entry.hash_hex())
-            }
-            None => ("service", "0".repeat(64)),
-        };
+        // A file that does not load (a `way = "session"` one) leaves the
+        // record naming a digest no registry holds.
+        let entry_hash = harness
+            .and_then(|text| xudo_policy::HarnessRegistry::from_files([("codex.toml", text)]).ok())
+            .and_then(|registry| {
+                registry
+                    .get("codex")
+                    .map(xudo_policy::HarnessEntry::hash_hex)
+            })
+            .unwrap_or_else(|| "0".repeat(64));
         let mut loaded = policy();
         loaded.rules = rules;
         loaded.passwd = "agent:x:1000:1000:Agent:/home/agent:/bin/sh\n".to_owned();
@@ -11803,7 +11799,7 @@ outcome = "allow"
             record: serde_json::json!({
                 "uid": UID,
                 "label": "codex",
-                "way": way,
+                "way": "service",
                 "registry_entry_hash": entry_hash,
                 "boot_id": TEST_BOOT,
                 "created_at_boottime_ms": 1,
@@ -11945,81 +11941,79 @@ outcome = "allow"
         let kinds: std::collections::BTreeSet<usize> =
             questions.iter().map(question_kind).collect();
         assert_eq!(kinds, (0..=12).collect(), "a question kind has no row");
-        for harness in [SERVICE_CODEX, SESSION_CODEX] {
-            for question in &questions {
-                let (mut host, scope) = granting_host(Some(harness));
-                let request = BrokerRequest {
-                    schema_version: WIRE_SCHEMA_VERSION,
-                    question: question.clone(),
-                };
-                // The state each question needs to get as far as it can: a
-                // queued item to claim, a pending entry to answer, a freeze
-                // marker to lift.
-                let spool = if question_kind(question) == 4 {
-                    FakeSpool::new().with_file(
-                        NONCE.as_bytes().to_vec(),
-                        shown_entry().to_json().into_bytes(),
-                    )
-                } else {
-                    FakeSpool::new()
-                };
-                let queued = review_entry(&host, UID + 1, NONCE);
-                plant_queue(&mut host, &queued);
-                host.freeze_file
-                    .publish(&xudo_gate::policy::freeze_marker_name(0), MARKER)
-                    .unwrap();
-                let conn = connection(Ok(request.to_json().into_bytes()));
-                let served = serve_request(
-                    &conn,
-                    &mut host.platform(),
-                    &spool,
-                    harness_identity(scope).into(),
-                    request,
+        for question in &questions {
+            let (mut host, scope) = granting_host(Some(SERVICE_CODEX));
+            let request = BrokerRequest {
+                schema_version: WIRE_SCHEMA_VERSION,
+                question: question.clone(),
+            };
+            // The state each question needs to get as far as it can: a
+            // queued item to claim, a pending entry to answer, a freeze
+            // marker to lift.
+            let spool = if question_kind(question) == 4 {
+                FakeSpool::new().with_file(
+                    NONCE.as_bytes().to_vec(),
+                    shown_entry().to_json().into_bytes(),
+                )
+            } else {
+                FakeSpool::new()
+            };
+            let queued = review_entry(&host, UID + 1, NONCE);
+            plant_queue(&mut host, &queued);
+            host.freeze_file
+                .publish(&xudo_gate::policy::freeze_marker_name(0), MARKER)
+                .unwrap();
+            let conn = connection(Ok(request.to_json().into_bytes()));
+            let served = serve_request(
+                &conn,
+                &mut host.platform(),
+                &spool,
+                harness_identity(scope).into(),
+                request,
+            );
+            let answer = BrokerResponse::parse(&conn.written()).unwrap().answer;
+            let entries = entries_in(&spool);
+            let harness_entries: Vec<_> = entries
+                .iter()
+                .filter(|entry| entry.via == xudo_gate::request::Via::Harness)
+                .collect();
+            if matches!(question_kind(question), 0 | 12) {
+                assert_eq!(harness_entries.len(), 1, "{question:?}");
+                let entry = harness_entries[0];
+                assert_eq!(entry.deadline.0, NOW + HARNESS_TTL_MILLIS);
+                assert!(!entry.needs_watch);
+                assert_eq!(entry.attested_harness.as_deref(), Some("codex"));
+                assert_eq!(entry.attested_scope_id, Some(44));
+                assert_granted_work(question_kind(question), entry);
+                assert_eq!(
+                    entry.generation,
+                    host.policy.answer.as_ref().unwrap().rules.generation.id()
                 );
-                let answer = BrokerResponse::parse(&conn.written()).unwrap().answer;
-                let entries = entries_in(&spool);
-                let harness_entries: Vec<_> = entries
-                    .iter()
-                    .filter(|entry| entry.via == xudo_gate::request::Via::Harness)
-                    .collect();
-                if harness == SERVICE_CODEX && matches!(question_kind(question), 0 | 12) {
-                    assert_eq!(harness_entries.len(), 1, "{question:?}");
-                    let entry = harness_entries[0];
-                    assert_eq!(entry.deadline.0, NOW + HARNESS_TTL_MILLIS);
-                    assert!(!entry.needs_watch);
-                    assert_eq!(entry.attested_harness.as_deref(), Some("codex"));
-                    assert_eq!(entry.attested_scope_id, Some(44));
-                    assert_granted_work(question_kind(question), entry);
+                assert_eq!(gate_of(&answer), Some(xudo_backend::snippet::GATE_NOPASS));
+            } else {
+                assert!(
+                    harness_entries.is_empty(),
+                    "{question:?} minted {entries:?}"
+                );
+                assert_ne!(gate_of(&answer), Some(xudo_backend::snippet::GATE_NOPASS));
+                // A harness is no reviewer, watcher or owner: with the
+                // state in place it is still refused, and nothing it
+                // asked for was done.
+                if matches!(question_kind(question), 4 | 6 | 8) {
+                    assert_ne!(served, Served::Minted, "{question:?}");
+                }
+                if question_kind(question) == 8 {
                     assert_eq!(
-                        entry.generation,
-                        host.policy.answer.as_ref().unwrap().rules.generation.id()
+                        stored_queue(&host)[0].state,
+                        crate::queue::QueueState::Pending
                     );
-                    assert_eq!(gate_of(&answer), Some(xudo_backend::snippet::GATE_NOPASS));
-                } else {
-                    assert!(
-                        harness_entries.is_empty(),
-                        "{question:?} minted {entries:?}"
+                }
+                if question_kind(question) == 6 {
+                    assert_eq!(
+                        host.freeze_file.files().len(),
+                        1,
+                        "a harness lifted a freeze"
                     );
-                    assert_ne!(gate_of(&answer), Some(xudo_backend::snippet::GATE_NOPASS));
-                    // A harness is no reviewer, watcher or owner: with the
-                    // state in place it is still refused, and nothing it
-                    // asked for was done.
-                    if matches!(question_kind(question), 4 | 6 | 8) {
-                        assert_ne!(served, Served::Minted, "{question:?}");
-                    }
-                    if question_kind(question) == 8 {
-                        assert_eq!(
-                            stored_queue(&host)[0].state,
-                            crate::queue::QueueState::Pending
-                        );
-                    }
-                    if question_kind(question) == 6 {
-                        assert_eq!(
-                            host.freeze_file.files().len(),
-                            1,
-                            "a harness lifted a freeze"
-                        );
-                    }
                 }
             }
         }
@@ -12099,77 +12093,52 @@ outcome = "allow"
 
     #[test]
     fn a_live_listed_harness_gets_a_nopass_remove_path_entry() {
-        // A session-way harness runs as a person: the password gate.
-        let (mut host, scope) = granting_host(Some(SESSION_CODEX));
+        let (mut host, scope) = granting_host(Some(SERVICE_CODEX));
         let (served, answer, entries) = served_by(
             &mut host,
             harness_identity(scope),
             remove_question(b"/srv/app/build/cache", false),
         );
         assert_eq!(served, Served::Minted);
-        assert_eq!(gate_of(&answer), Some(xudo_backend::snippet::GATE_AUTH));
-        assert_eq!(entries[0].via, xudo_gate::request::Via::Auth);
-        {
-            let (mut host, scope) = granting_host(Some(SERVICE_CODEX));
-            let (served, answer, entries) = served_by(
-                &mut host,
-                harness_identity(scope),
-                remove_question(b"/srv/app/build/cache", false),
-            );
-            assert_eq!(served, Served::Minted);
-            assert_eq!(gate_of(&answer), Some(xudo_backend::snippet::GATE_NOPASS));
-            let (decision, _) = decision_of(&answer).unwrap();
-            assert_eq!(
-                decision
-                    .harness_grant
-                    .as_ref()
-                    .map(xudo_policy::ActionId::as_str),
-                Some("web.clean-build")
-            );
-            assert_eq!(entries.len(), 1);
-            assert_eq!(entries[0].via, xudo_gate::request::Via::Harness);
-            let record = host.audit.records().last().unwrap().clone();
-            assert!(record.evidence.contains(&"via=harness".to_owned()));
-        }
+        assert_eq!(gate_of(&answer), Some(xudo_backend::snippet::GATE_NOPASS));
+        let (decision, _) = decision_of(&answer).unwrap();
+        assert_eq!(
+            decision
+                .harness_grant
+                .as_ref()
+                .map(xudo_policy::ActionId::as_str),
+            Some("web.clean-build")
+        );
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].via, xudo_gate::request::Via::Harness);
+        let record = host.audit.records().last().unwrap().clone();
+        assert!(record.evidence.contains(&"via=harness".to_owned()));
     }
 
     #[test]
     fn an_unlisted_harness_gets_no_nopass_remove_path_entry() {
-        // The operation lists another label: a session harness is minted for
-        // the password gate, a service harness (no password) is refused.
-        for (harness, expect_minted) in [(SESSION_CODEX, true), (SERVICE_CODEX, false)] {
-            let (mut host, scope) = remove_host(harness, "\"claude\"");
-            let (served, answer, entries) = served_by(
-                &mut host,
-                harness_identity(scope),
-                remove_question(b"/srv/app/build/cache", false),
-            );
-            assert!(
-                entries
-                    .iter()
-                    .all(|entry| entry.via == xudo_gate::request::Via::Auth),
-                "{entries:?}"
-            );
-            assert_ne!(gate_of(&answer), Some(xudo_backend::snippet::GATE_NOPASS));
-            if expect_minted {
-                assert_eq!(served, Served::Minted);
-                assert_eq!(gate_of(&answer), Some(xudo_backend::snippet::GATE_AUTH));
-            } else {
-                assert_eq!(served, Served::Decided);
-                assert!(entries.is_empty());
-                assert_eq!(
-                    answer,
-                    BrokerResponse::harness_not_granted(Some("web.clean-build")).answer
-                );
-            }
-        }
+        // The operation lists another label: a service harness (no
+        // password) is refused.
+        let (mut host, scope) = remove_host(SERVICE_CODEX, "\"claude\"");
+        let (served, answer, entries) = served_by(
+            &mut host,
+            harness_identity(scope),
+            remove_question(b"/srv/app/build/cache", false),
+        );
+        assert_ne!(gate_of(&answer), Some(xudo_backend::snippet::GATE_NOPASS));
+        assert_eq!(served, Served::Decided);
+        assert!(entries.is_empty());
+        assert_eq!(
+            answer,
+            BrokerResponse::harness_not_granted(Some("web.clean-build")).answer
+        );
     }
 
     #[test]
     fn a_remove_path_grant_is_withheld_from_nopass_under_confirm_human_path() {
-        // A watch is a confirmation a harness cannot give: a session harness
-        // goes to the password gate with a watch, nothing goes to `-nopass`.
-        let (mut host, scope) = granting_host(Some(SESSION_CODEX));
+        // A watch is a confirmation a harness cannot give, and a service
+        // account has no password: refused, nothing minted for either gate.
+        let (mut host, scope) = granting_host(Some(SERVICE_CODEX));
         let mut loaded = host.policy.answer.clone().unwrap();
         loaded.settings.confirm_human_path = true;
         host.policy.answer = Ok(loaded);
@@ -12178,17 +12147,12 @@ outcome = "allow"
             harness_identity(scope),
             remove_question(b"/srv/app/build/cache", false),
         );
-        assert_eq!(served, Served::Minted);
-        assert_eq!(entries.len(), 1);
+        assert_eq!(served, Served::Decided);
+        assert!(entries.is_empty());
         assert_eq!(
-            std::mem::discriminant(&answer),
-            std::mem::discriminant(&xudo_wire::Answer::Pending {
-                id: entries[0].nonce.clone(),
-                expires_in_ms: 0,
-            })
+            answer,
+            BrokerResponse::harness_not_granted(Some("web.clean-build")).answer
         );
-        assert_eq!(entries[0].via, xudo_gate::request::Via::Auth);
-        assert!(entries[0].needs_watch);
     }
 
     #[test]
@@ -12333,12 +12297,10 @@ outcome = "allow"
             assert_eq!(served, Served::Minted);
             assert_eq!(gate_of(&answer), Some(xudo_backend::snippet::GATE_NOPASS));
         }
-        // A human, or a harness the password path serves, never needs it:
-        // it is not read.
-        let (mut host, scope) = granting_host(Some(SESSION_CODEX));
+        // A human never needs it: it is not read.
+        let (mut host, _) = granting_host(Some(SERVICE_CODEX));
         host.syscalls = std::mem::take(&mut host.syscalls).with_ptrace_scope(Ok(0));
-        let (served, answer, _) =
-            served_by(&mut host, harness_identity(scope), status_question("x"));
+        let (served, answer, _) = served_by(&mut host, human_identity(), status_question("x"));
         assert_eq!(served, Served::Minted);
         assert_eq!(gate_of(&answer), Some(xudo_backend::snippet::GATE_AUTH));
         assert!(
@@ -12386,18 +12348,6 @@ outcome = "allow"
                 .contains(&"refused=harness_not_granted".to_owned()),
             "{record:?}"
         );
-
-        // A session harness runs as a person, who can type the password.
-        let (mut host, scope) = granting_host(Some(SESSION_CODEX));
-        let request = BrokerRequest::new(
-            "/usr/bin/systemctl",
-            vec!["restart".to_owned(), "nginx.service".to_owned()],
-            "x",
-        );
-        let (served, answer, entries) = served_by(&mut host, harness_identity(scope), request);
-        assert_eq!(served, Served::Minted);
-        assert_eq!(gate_of(&answer), Some(xudo_backend::snippet::GATE_AUTH));
-        assert_eq!(entries[0].via, xudo_gate::request::Via::Auth);
     }
 
     #[test]
@@ -12463,29 +12413,44 @@ outcome = "allow"
     }
 
     #[test]
-    fn a_session_way_agent_holding_a_grant_gets_no_harness_entry() {
-        // Attack: a session-way harness runs as a person, and a rule grants
-        // its label a command. It keeps the password path: no `-nopass`
-        // entry is minted for it, and `exec_path` says so on its own.
+    fn a_session_way_registry_file_leaves_its_scope_unattested() {
+        // Attack: root's registry names `codex` with `way = "session"` and a
+        // rule grants it a command. The file does not load: the broker has no
+        // harness `codex`, the scope is unattested, and no `-nopass` entry is
+        // minted for it.
         let (mut host, scope) = granting_host(Some(SESSION_CODEX));
+        let fault = host
+            .policy
+            .answer
+            .as_ref()
+            .unwrap()
+            .rules
+            .registry_fault
+            .clone()
+            .unwrap();
+        assert!(
+            fault.contains(xudo_policy::harness::SESSION_WAY_REFUSED),
+            "{fault}"
+        );
         let (served, answer, entries) =
             served_by(&mut host, harness_identity(scope), status_question("x"));
         assert_eq!(served, Served::Minted);
         assert_eq!(gate_of(&answer), Some(xudo_backend::snippet::GATE_AUTH));
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].via, xudo_gate::request::Via::Auth);
+        assert!(entries[0].attested_harness.is_none());
 
+        // And `exec_path` on its own: facts that name a label the registry it
+        // is handed does not hold keep the password path.
         let (host, scope) = granting_host(Some(SERVICE_CODEX));
         let identity = harness_identity(scope);
         let (_, caller, decision) = queue_decision_context(&host, &identity, &status_question("x"));
-        let session =
-            xudo_policy::HarnessRegistry::from_files([("codex.toml", SESSION_CODEX)]).unwrap();
         assert_eq!(
             exec_path(
                 &identity,
                 &caller,
                 &decision,
-                &session,
+                &xudo_policy::HarnessRegistry::empty(),
                 &FakeSyscalls::new()
             ),
             ExecPath::Password
@@ -12601,42 +12566,35 @@ outcome = "allow"
 
     /// Misclassification may only withhold: from a fully attested harness,
     /// weakening any live fact, alone or together, never mints for
-    /// `-nopass`. Every combination, for both ways of harness (1536 cases).
+    /// `-nopass`. Every combination (768 cases).
     #[test]
     fn weakening_any_live_fact_never_adds_a_grant() {
         let mut granted = 0_u32;
-        for session in [false, true] {
-            for rung in 0_u8..4 {
-                for attestation in 0_u8..6 {
-                    for bits in 0_u8..32 {
-                        let weakening = Weakening {
-                            rung,
-                            attestation,
-                            bits,
-                        };
-                        let (mut host, scope) = granting_host(Some(if session {
-                            SESSION_CODEX
-                        } else {
-                            SERVICE_CODEX
-                        }));
-                        let (_, answer, entries) =
-                            served_by(&mut host, weakening.apply(scope), status_question("x"));
-                        let harness = entries
-                            .iter()
-                            .any(|entry| entry.via == xudo_gate::request::Via::Harness);
-                        // A session-way harness never: it runs as a person.
-                        let grants = weakening.none() && !session;
-                        assert_eq!(harness, grants, "{weakening:?}");
-                        assert_eq!(
-                            gate_of(&answer) == Some(xudo_backend::snippet::GATE_NOPASS),
-                            grants
-                        );
-                        granted += u32::from(harness);
-                    }
+        for rung in 0_u8..4 {
+            for attestation in 0_u8..6 {
+                for bits in 0_u8..32 {
+                    let weakening = Weakening {
+                        rung,
+                        attestation,
+                        bits,
+                    };
+                    let (mut host, scope) = granting_host(Some(SERVICE_CODEX));
+                    let (_, answer, entries) =
+                        served_by(&mut host, weakening.apply(scope), status_question("x"));
+                    let harness = entries
+                        .iter()
+                        .any(|entry| entry.via == xudo_gate::request::Via::Harness);
+                    let grants = weakening.none();
+                    assert_eq!(harness, grants, "{weakening:?}");
+                    assert_eq!(
+                        gate_of(&answer) == Some(xudo_backend::snippet::GATE_NOPASS),
+                        grants
+                    );
+                    granted += u32::from(harness);
                 }
             }
         }
-        // The two `SO_PEERPIDFD` rungs of the service way: nothing else.
+        // The two `SO_PEERPIDFD` rungs: nothing else.
         assert_eq!(granted, 2);
     }
 
@@ -13485,7 +13443,7 @@ outcome = "allow"
         );
     }
 
-    const CAROL_REVIEWED: &str = "label = \"claude\"\nway = \"session\"\nusers = [\"alice\"]\nreviewers = [\"carol\"]\nmax-sessions = 2\n";
+    const CAROL_REVIEWED: &str = "label = \"claude\"\nway = \"service\"\naccount = \"alice\"\nreviewers = [\"carol\"]\nmax-sessions = 2\n";
     const REVIEW_PASSWD: &str = "alice:x:1000:1000::/home/alice:/bin/sh\nagent:x:1500:1500::/home/agent:/bin/sh\nbob:x:2000:2000::/home/bob:/bin/sh\ncarol:x:3000:3000::/home/carol:/bin/sh\nroot:x:0:0::/root:/bin/sh\n";
 
     /// `codex` (reviewer bob, 2000) and `claude` (reviewer carol, 3000), seen
@@ -13613,7 +13571,7 @@ outcome = "allow"
         // reviewer of claude, the names differ, so the registry loads; the
         // uids do not, and the broker gives that uid its own marker alone.
         let mut host = review_host(1500);
-        let claude = "label = \"claude\"\nway = \"session\"\nusers = [\"alice\"]\nreviewers = [\"twin\"]\nmax-sessions = 2\n";
+        let claude = "label = \"claude\"\nway = \"service\"\naccount = \"alice\"\nreviewers = [\"twin\"]\nmax-sessions = 2\n";
         let mut loaded = policy();
         loaded.rules = load_policy(
             vec![RuleFile {
@@ -13805,7 +13763,7 @@ outcome = "allow"
         assert_eq!(markers_of(&host), ["frozen"]);
     }
 
-    const SESSION_HARNESS: &str = "label = \"claude\"\nway = \"session\"\nusers = [\"alice\", \"alias\"]\nreviewers = [\"bob\"]\nmax-sessions = 2\n";
+    const ALICE_HARNESS: &str = "label = \"claude\"\nway = \"service\"\naccount = \"alice\"\nreviewers = [\"bob\"]\nmax-sessions = 2\n";
     const SERVICE_HARNESS: &str = "label = \"codex\"\nway = \"service\"\naccount = \"agent\"\nreviewers = [\"bob\"]\nmax-sessions = 2\n";
     const THAW_PASSWD: &str = "alice:x:1000:1000::/home/alice:/bin/sh\nalias:x:1000:1000::/home/alice:/bin/sh\nagent:x:1500:1500::/home/agent:/bin/sh\nbob:x:2000:2000::/home/bob:/bin/sh\nroot:x:0:0::/root:/bin/sh\n";
 
@@ -13860,7 +13818,7 @@ outcome = "allow"
         // The agent opens its own pty and runs a watcher as its own uid: the
         // broker refuses it both the prompt and the answer, and the entry
         // stays as it was.
-        for harness in [SERVICE_HARNESS, SESSION_HARNESS] {
+        for harness in [SERVICE_HARNESS, ALICE_HARNESS] {
             let uid = if harness == SERVICE_HARNESS {
                 1500
             } else {
@@ -13938,15 +13896,6 @@ outcome = "allow"
     }
 
     #[test]
-    fn an_outside_caller_with_a_session_harness_uid_cannot_thaw() {
-        let mut host = thaw_host(1000, SESSION_HARNESS, &[1000]);
-        let (served, code) = thaw_outside(&mut host, 1000);
-        assert_eq!(served, Served::Refused(Fault::Client));
-        assert_eq!(code, Some(RefusalCode::ChannelUntrusted));
-        assert_eq!(host.freeze_file.files().len(), 1);
-    }
-
-    #[test]
     fn a_service_harness_account_cannot_thaw_even_outside_its_scope() {
         let mut host = thaw_host(1500, SERVICE_HARNESS, &[1500]);
         let (served, code) = thaw_outside(&mut host, 1500);
@@ -13958,7 +13907,7 @@ outcome = "allow"
     #[test]
     fn a_harness_uid_alias_cannot_thaw() {
         // `alias` and `alice` are one uid; naming either registers it.
-        let harness = SESSION_HARNESS.replace("\"alice\", ", "");
+        let harness = ALICE_HARNESS.replace("\"alice\"", "\"alias\"");
         let mut host = thaw_host(1000, &harness, &[1000]);
         let (served, code) = thaw_outside(&mut host, 1000);
         assert_eq!(served, Served::Refused(Fault::Client));
@@ -13971,7 +13920,7 @@ outcome = "allow"
         // The poisoned-GECOS attack: alice puts a stray byte in her own line
         // hoping the line is skipped and her uid stops being a harness uid.
         // The loader reads passwd lossily, so the line still resolves.
-        let mut host = thaw_host(1000, SESSION_HARNESS, &[1000]);
+        let mut host = thaw_host(1000, ALICE_HARNESS, &[1000]);
         let bytes = b"alice:x:1000:1000:\xff\xfe:/home/alice:/bin/sh\nalias:x:1000:1000:\xff:/home/alice:/bin/sh\nbob:x:2000:2000::/home/bob:/bin/sh\nroot:x:0:0::/root:/bin/sh\n";
         let mut loaded = host.policy.answer.clone().unwrap();
         loaded.passwd = String::from_utf8_lossy(bytes).into_owned();
@@ -13986,7 +13935,7 @@ outcome = "allow"
     fn a_thaw_is_refused_to_every_non_root_uid_while_the_registry_is_faulted() {
         // The registry failed to load, so no uid can be ruled out as an
         // agent's: bob, who is no harness user, may not thaw either.
-        let mut host = thaw_host(2000, SESSION_HARNESS, &[2000]);
+        let mut host = thaw_host(2000, ALICE_HARNESS, &[2000]);
         let mut loaded = host.policy.answer.clone().unwrap();
         loaded.rules.registry_fault = Some("harnesses.d failed the trust walk".to_owned());
         host.policy.answer = Ok(loaded);
@@ -13998,7 +13947,7 @@ outcome = "allow"
 
     #[test]
     fn root_still_thaws_while_the_registry_is_faulted() {
-        let mut host = thaw_host(0, SESSION_HARNESS, &[2000]);
+        let mut host = thaw_host(0, ALICE_HARNESS, &[2000]);
         let mut loaded = host.policy.answer.clone().unwrap();
         loaded.rules.registry_fault = Some("harnesses.d failed the trust walk".to_owned());
         host.policy.answer = Ok(loaded);
@@ -14009,7 +13958,7 @@ outcome = "allow"
 
     #[test]
     fn a_user_who_is_not_a_harness_uid_still_thaws_their_own_marker() {
-        let mut host = thaw_host(2000, SESSION_HARNESS, &[1000, 2000]);
+        let mut host = thaw_host(2000, ALICE_HARNESS, &[1000, 2000]);
         let (served, code) = thaw_outside(&mut host, 2000);
         assert_eq!(served, Served::Decided);
         assert_eq!(code, None);
@@ -14019,7 +13968,7 @@ outcome = "allow"
 
     #[test]
     fn root_can_thaw_any_marker() {
-        let mut host = thaw_host(0, SESSION_HARNESS, &[1000, 1500, 2000]);
+        let mut host = thaw_host(0, ALICE_HARNESS, &[1000, 1500, 2000]);
         let outcome = serve_with(
             &mut host,
             &connection(Ok(thaw_request().to_json().into_bytes())),
@@ -14137,9 +14086,8 @@ outcome = "allow"
 
     #[test]
     fn an_unfrozen_enrolled_entry_is_allowed_to_mint() {
-        // A session harness: a person can type the password a service
-        // account does not have, so an ungranted command takes the -auth path.
-        let (mut host, scope) = granting_host(Some(SESSION_CODEX));
+        // A granted command: the harness path, which mints for `-nopass`.
+        let (mut host, scope) = granting_host(Some(SERVICE_CODEX));
         host.syscalls =
             FakeSyscalls::new().with_boot_id(Ok("abcdef01-2345-6789-abcd-ef0123456789".to_owned()));
         let mut identity = test_identity(PID, START, 0, 0);
@@ -14147,7 +14095,7 @@ outcome = "allow"
         identity.cgroup_attestation = crate::identify::CgroupAttestation::UnregisteredScope(scope);
         let request = BrokerRequest::new(
             "/usr/bin/systemctl",
-            vec!["restart".to_owned(), "nginx.service".to_owned()],
+            vec!["status".to_owned(), "nginx.service".to_owned()],
             "enrolled-agent-yolo",
         );
         let conn = connection(Ok(request.to_json().into_bytes()));
@@ -14164,23 +14112,22 @@ outcome = "allow"
         assert_eq!(served, Served::Minted);
         let response = BrokerResponse::parse(&conn.written()).unwrap();
         let (decision, minted) = decision_of(&response.answer).unwrap();
-        assert_eq!(decision.verdict, Verdict::AllowWithConfirmation);
-        assert_eq!(minted.unwrap().gate, xudo_backend::snippet::GATE_AUTH);
-        assert_eq!(entries_in(&spool)[0].via, xudo_gate::request::Via::Auth);
+        assert_eq!(decision.verdict, Verdict::Allow);
+        assert_eq!(minted.unwrap().gate, xudo_backend::snippet::GATE_NOPASS);
+        assert_eq!(entries_in(&spool)[0].via, xudo_gate::request::Via::Harness);
     }
 
     #[test]
     fn an_enrolled_entry_with_an_unavailable_live_boot_id_is_not_minted() {
-        // A session harness: a person can type the password a service
-        // account does not have, so an ungranted command takes the -auth path.
-        let (mut host, scope) = granting_host(Some(SESSION_CODEX));
+        // A granted command: the harness path, which mints for `-nopass`.
+        let (mut host, scope) = granting_host(Some(SERVICE_CODEX));
         host.syscalls = FakeSyscalls::new().with_boot_id(Ok("invalid-boot-id".to_owned()));
         let mut identity = test_identity(PID, START, 0, 0);
         identity.cgroup_id = Some(44);
         identity.cgroup_attestation = crate::identify::CgroupAttestation::UnregisteredScope(scope);
         let request = BrokerRequest::new(
             "/usr/bin/systemctl",
-            vec!["restart".to_owned(), "nginx.service".to_owned()],
+            vec!["status".to_owned(), "nginx.service".to_owned()],
             "enrolled-agent-yolo",
         );
         let conn = connection(Ok(request.to_json().into_bytes()));

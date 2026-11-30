@@ -433,7 +433,7 @@ fn public_docs_pin_correct_queue_freeze_session_and_audit_limits() {
         let flat = flatten_claim(text);
         assert!(flat.contains("root's thaw lifts every"));
         assert!(flat.contains("same-uid watcher on another tty"));
-        assert!(flat.contains("no start command"));
+        assert!(flat.contains("is refused at load"));
     }
     assert!(flatten_claim(&how).contains("bounded, caller-controlled argv[0]"));
     assert!(flatten_claim(&security).contains("bounded, caller-controlled argv[0]"));
@@ -732,4 +732,65 @@ fn the_invariant_three_check_catches_the_old_overclaim() {
          depends on it.",
     );
     assert!(!stale_invariant_three_claim(&new));
+}
+
+/// The session way was once "parsed and loaded" with "no start command". It
+/// is refused at load now; a page that still says it loads is stale.
+fn stale_session_way_claim(flat: &str) -> bool {
+    flat.split(['.', ';']).any(|sentence| {
+        sentence.contains("session")
+            && (sentence.contains("parsed and loaded")
+                || sentence.contains("no start command")
+                || sentence.contains("is parsed"))
+    })
+}
+
+#[test]
+fn no_public_page_says_the_session_way_loads() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut pages = public_pages();
+    for file in ["docs/man/xudo-rules.5", "llms.txt", "site/llms.txt"] {
+        let text = fs::read_to_string(root.join(file)).unwrap();
+        pages.push((file.to_owned(), flatten_claim(&text)));
+    }
+    for (file, flat) in &pages {
+        assert!(!stale_session_way_claim(flat), "{file}");
+    }
+    // The pages that describe the registry say it is refused, and why.
+    for (file, flat) in &pages {
+        if [
+            "howiwork.md",
+            "SECURITY.md",
+            "xudo.1",
+            "docs/man/xudo-rules.5",
+            "security.html",
+            "how-it-works.html",
+        ]
+        .contains(&file.as_str())
+        {
+            assert!(flat.contains("is refused at load"), "{file}");
+            assert!(
+                flat.contains("cannot be separated from the human at"),
+                "{file}"
+            );
+            assert!(
+                flat.contains("one person cannot review themselves"),
+                "{file}"
+            );
+        }
+    }
+    let rules = flatten_claim(&fs::read_to_string(root.join("docs/man/xudo-rules.5")).unwrap());
+    assert!(rules.contains(
+        "the session way is not supported: run the harness as a separate service account (xudo agent enrol)"
+    ));
+}
+
+#[test]
+fn the_session_way_check_catches_the_old_claim() {
+    assert!(stale_session_way_claim(&flatten_claim(
+        "The session way (a harness running in the human's own account) is parsed and\nloaded, but has no start command."
+    )));
+    assert!(!stale_session_way_claim(&flatten_claim(
+        "A registry entry with `way = \"session\"` is refused at load."
+    )));
 }

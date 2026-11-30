@@ -6,7 +6,7 @@
 use proptest::prelude::*;
 use xudo_gate::parse_session_record;
 
-const NAME: &str = "agent-0123456789abcdef0123456789abcdef";
+const NAME: &str = "svc-codex";
 const FIELDS: [&str; 10] = [
     "\"uid\":1000",
     "\"label\":\"codex\"",
@@ -40,6 +40,15 @@ fn record(fields: &[&str]) -> String {
 fn the_full_record_is_accepted() {
     let full = record(&FIELDS);
     assert!(parse_session_record(full.as_bytes(), NAME, 1000, "boot-a", 100).is_some());
+}
+
+#[test]
+fn the_full_record_is_refused_under_a_session_scope_name_or_way() {
+    let full = record(&FIELDS);
+    let scope = "agent-0123456789abcdef0123456789abcdef";
+    assert!(parse_session_record(full.as_bytes(), scope, 1000, "boot-a", 100).is_none());
+    let session = full.replace("\"way\":\"service\"", "\"way\":\"session\"");
+    assert!(parse_session_record(session.as_bytes(), NAME, 1000, "boot-a", 100).is_none());
 }
 
 proptest! {

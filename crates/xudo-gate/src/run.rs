@@ -1689,7 +1689,7 @@ args = [
             assert!(seam.peer_alive(fd.as_fd()).unwrap());
             assert!(seam.scope_facts("other", 90, false).unwrap().is_none());
             assert!(
-                seam.scope_facts("agent-0123456789abcdef0123456789abcdef.scope", 90, false)
+                seam.scope_facts("xudo-agent@codex.service", 90, false)
                     .unwrap()
                     .is_some()
             );
@@ -1756,7 +1756,7 @@ args = [
             Ok(90)
         }
         fn proc_cgroup(&self, _pid: u32) -> Result<Vec<u8>, SysError> {
-            Ok(b"0::/xudo.slice/agent-0123456789abcdef0123456789abcdef.scope\n".to_vec())
+            Ok(b"0::/xudo.slice/xudo-agent@codex.service\n".to_vec())
         }
         fn cgroup_inode(&self, _path: &str) -> Result<u64, SysError> {
             Ok(90)
@@ -1770,7 +1770,7 @@ args = [
             _id: u64,
             _with_processes: bool,
         ) -> Result<Option<ScopeFacts>, SysError> {
-            if name != "agent-0123456789abcdef0123456789abcdef.scope" {
+            if name != "xudo-agent@codex.service" {
                 return Ok(None);
             }
             Ok(Some(ScopeFacts {
@@ -1790,9 +1790,9 @@ args = [
         }
         fn scope_names(&self) -> Result<Vec<String>, SysError> {
             let name = if self.missing_facts {
-                "agent-ffffffffffffffffffffffffffffffff"
+                "svc-other"
             } else {
-                "agent-0123456789abcdef0123456789abcdef"
+                "svc-codex"
             };
             Ok(vec![name.to_owned()])
         }
@@ -4504,6 +4504,28 @@ args = [
     }
 
     #[test]
+    fn nopass_refuses_while_the_registry_holds_a_session_way_entry() {
+        // Attack: root's registry names `codex` with `way = "session"`, and a
+        // harness entry for `codex` reaches `-nopass`. The file does not load,
+        // so the gate's registry is empty and it attests no harness.
+        let session: &[u8] = b"label = \"codex\"\nway = \"session\"\nusers = [\"agent\"]\nreviewers = [\"alice\"]\nmax-sessions = 4\n";
+        let rules = granting_rules(&[(b"codex.toml", session)]);
+        assert!(rules.harnesses.is_empty());
+        assert!(
+            rules
+                .registry_fault
+                .as_deref()
+                .unwrap()
+                .contains(xudo_policy::harness::SESSION_WAY_REFUSED)
+        );
+        let generation = rules.generation.id();
+        let (mut host, spool) = granting_host(granted_entry(generation), rules);
+        let exit = run(&mut host, &nopass());
+        assert_refused_with(&host, &spool, &exit, "gate_mode_not_an_enrolled_agent");
+        assert_eq!(exec_calls(&host), 0);
+    }
+
+    #[test]
     fn a_ptrace_scope_set_back_to_zero_stops_a_minted_harness_entry_at_the_gate() {
         // Attack: the agent path was installed at ptrace_scope 1; then root
         // (or a sysctl drop-in sorting after xudo's, at the next boot) set it
@@ -4646,7 +4668,7 @@ args = [
         let minted_under = granting_rules(&[(b"codex.toml", CODEX_ENTRY)])
             .generation
             .id();
-        let claude: &[u8] = b"label = \"claude\"\nway = \"session\"\nusers = [\"agent\"]\nreviewers = [\"alice\"]\nmax-sessions = 1\n";
+        let claude: &[u8] = b"label = \"claude\"\nway = \"service\"\naccount = \"bot\"\nreviewers = [\"alice\"]\nmax-sessions = 1\n";
         let edited: &[u8] = b"label = \"codex\"\nway = \"service\"\naccount = \"agent\"\nreviewers = [\"bob\"]\nmax-sessions = 4\n";
         for changed in [
             // Another harness beside codex: codex's own entry is untouched,
@@ -5185,7 +5207,7 @@ outcome = "allow"
         let minted_under = remove_rules(GRANTED_REMOVE_RULE, &codex_registry())
             .generation
             .id();
-        let claude: &[u8] = b"label = \"claude\"\nway = \"session\"\nusers = [\"agent\"]\nreviewers = [\"alice\"]\nmax-sessions = 1\n";
+        let claude: &[u8] = b"label = \"claude\"\nway = \"service\"\naccount = \"bot\"\nreviewers = [\"alice\"]\nmax-sessions = 1\n";
         for changed in [
             remove_rules(
                 GRANTED_REMOVE_RULE,
@@ -5487,24 +5509,21 @@ fn is_agent_account(
     let Some(uid) = uid else {
         return false;
     };
-    registry.entries().any(|entry| {
-        entry
-            .account
-            .as_deref()
-            .is_some_and(|name| xudo_policy::passwd_uid(passwd, name) == Some(uid))
-    })
+    registry
+        .entries()
+        .any(|entry| xudo_policy::passwd_uid(passwd, &entry.account) == Some(uid))
 }
 
-/// Whether `class` is a live enrolled agent whose registry entry is
-/// `way = "service"`: the only harness `-nopass` runs for.
+/// Whether `class` is a live enrolled agent whose label the gate's own
+/// registry still names: the only harness `-nopass` runs for. Every
+/// registered harness is a service; a `way = "session"` file does not load.
 fn is_service_harness(
     registry: &xudo_policy::HarnessRegistry,
     class: &xudo_policy::Classification,
 ) -> bool {
     class
         .enrolled_agent_id()
-        .and_then(|label| registry.get(label))
-        .is_some_and(|entry| entry.way == xudo_policy::HarnessWay::Service)
+        .is_some_and(|label| registry.get(label).is_some())
 }
 
 #[cfg(test)]
@@ -5522,20 +5541,16 @@ mod agent_account_tests {
     }
 
     #[test]
-    fn only_a_service_way_enrolled_agent_is_a_service_harness() {
-        let registry = xudo_policy::HarnessRegistry::from_files([
-            ("codex.toml", REGISTRY),
-            ("claude.toml", SESSION),
-        ])
-        .unwrap();
+    fn only_a_registered_enrolled_agent_is_a_service_harness() {
+        let registry =
+            xudo_policy::HarnessRegistry::from_files([("codex.toml", REGISTRY)]).unwrap();
         assert!(is_service_harness(&registry, &enrolled("codex")));
-        assert!(!is_service_harness(&registry, &enrolled("claude")));
         assert!(!is_service_harness(&registry, &enrolled("ghost")));
         assert!(!is_service_harness(&registry, &Classification::Human));
     }
 
     const REGISTRY: &str = "label = \"codex\"\nway = \"service\"\naccount = \"agent\"\nreviewers = [\"carol\"]\nmax-sessions = 1\n";
-    const SESSION: &str = "label = \"claude\"\nway = \"session\"\nusers = [\"alice\"]\nreviewers = [\"carol\"]\nmax-sessions = 1\n";
+    const CLAUDE: &str = "label = \"claude\"\nway = \"service\"\naccount = \"bot\"\nreviewers = [\"carol\"]\nmax-sessions = 1\n";
     const PASSWD: &str =
         "agent:x:1000:1000::/home/agent:/bin/sh\nalice:x:1001:1001::/home/alice:/bin/sh\n";
 
@@ -5543,7 +5558,7 @@ mod agent_account_tests {
     fn the_account_of_a_service_harness_is_an_agent_account() {
         let registry = xudo_policy::HarnessRegistry::from_files([
             ("codex.toml", REGISTRY),
-            ("claude.toml", SESSION),
+            ("claude.toml", CLAUDE),
         ])
         .unwrap();
         assert!(is_agent_account(&registry, PASSWD, Some(1000)));

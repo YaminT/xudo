@@ -192,7 +192,7 @@ pub enum Refusal {
     /// The scan and the file read disagree about the account's uid.
     #[error("account {0} changed uid while enrolling; refusing")]
     AccountChanged(String),
-    /// Another label runs as this account, or lists it as a session user.
+    /// Another label runs as this account.
     #[error("account {account} is already used by harness {label}")]
     AccountInUse {
         /// The account.
@@ -1166,11 +1166,9 @@ fn check_registry(request: &EnrolRequest, facts: &Facts) -> Result<(), Refusal> 
             .map(|(name, text)| (name.as_str(), text.as_str())),
     )
     .map_err(|error| registry_refusal(&error))?;
-    // An account that already runs another harness, or may start its sessions.
+    // An account that already runs another harness.
     for entry in existing.entries() {
-        let same = entry.account.as_deref() == Some(request.account.as_str())
-            || entry.users.contains(&request.account);
-        if same {
+        if entry.account == request.account {
             return Err(Refusal::AccountInUse {
                 account: request.account.clone(),
                 label: entry.label.clone(),
@@ -1428,12 +1426,12 @@ pub struct Listed {
     pub reviewers: Vec<String>,
 }
 
-/// The service entries of a registry, for `list`. A session entry is not an
-/// agent unit and is skipped.
+/// The entries of a registry, for `list`: every one is a service.
 ///
 /// # Errors
 ///
-/// [`Refusal::Registry`] when the registry does not load.
+/// [`Refusal::Registry`] when the registry does not load, a `way = "session"`
+/// file among them.
 pub fn listed(files: &[(String, String)]) -> Result<Vec<Listed>, Refusal> {
     let registry = HarnessRegistry::from_files(
         files
@@ -1443,12 +1441,10 @@ pub fn listed(files: &[(String, String)]) -> Result<Vec<Listed>, Refusal> {
     .map_err(|error| registry_refusal(&error))?;
     Ok(registry
         .entries()
-        .filter_map(|entry| {
-            Some(Listed {
-                label: entry.label.clone(),
-                account: entry.account.clone()?,
-                reviewers: entry.reviewers.clone(),
-            })
+        .map(|entry| Listed {
+            label: entry.label.clone(),
+            account: entry.account.clone(),
+            reviewers: entry.reviewers.clone(),
         })
         .collect())
 }
