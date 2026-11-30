@@ -40,6 +40,15 @@ All notable changes to xudo are documented here. This project follows
   (`sudo rm /etc/xudo/harnesses.d/<label>.toml`) and enrol the harness again as
   its own service account with `sudo xudo agent enrol`.
 
+### Tests
+
+- Test fixtures under `target/test-tmp` get a directory of their own per call
+  (`<name>-<pid>-<n>`, removed on drop): four doctor tests shared
+  `doctor-rules-4` and deleted it from under each other in parallel, which
+  made main's CI flaky. The same fixed-name pattern is gone from the doctor,
+  agent-path and `ido` fixtures; 20 copies of the `xudo` and `ido` test
+  binaries run in parallel all pass.
+
 ### Documentation
 
 - Updated the product, install, security, site, and manual text to describe the shipped beta behavior.

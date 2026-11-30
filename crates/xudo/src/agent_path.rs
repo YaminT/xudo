@@ -598,18 +598,32 @@ mod tests {
         assert!(err.is_empty());
     }
 
-    /// A rules directory beside a `harnesses.d` holding `entries`.
-    fn registry_dir(name: &str, entries: &[(&str, &str)]) -> PathBuf {
-        let parent = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/test-tmp")
-            .join(format!("agent-path-{name}"));
-        let _ = std::fs::remove_dir_all(&parent);
+    /// A rules directory beside a `harnesses.d` holding `entries`, both
+    /// removed when this is dropped.
+    struct RegistryDir {
+        rules: PathBuf,
+        _parent: crate::test_dir::TestDir,
+    }
+
+    impl std::ops::Deref for RegistryDir {
+        type Target = Path;
+
+        fn deref(&self) -> &Path {
+            &self.rules
+        }
+    }
+
+    fn registry_dir(name: &str, entries: &[(&str, &str)]) -> RegistryDir {
+        let parent = crate::test_dir::TestDir::new(&format!("agent-path-{name}"));
         std::fs::create_dir_all(parent.join("rules.d")).unwrap();
         std::fs::create_dir_all(parent.join("harnesses.d")).unwrap();
         for (file, text) in entries {
             std::fs::write(parent.join("harnesses.d").join(file), text).unwrap();
         }
-        parent.join("rules.d")
+        RegistryDir {
+            rules: parent.join("rules.d"),
+            _parent: parent,
+        }
     }
 
     #[test]

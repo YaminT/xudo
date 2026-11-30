@@ -304,15 +304,8 @@ mod tests {
 
     use crate::entry::QUEUE_SCHEMA_VERSION;
 
-    fn store(name: &str) -> (PathBuf, Store) {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("target")
-            .join("test-tmp")
-            .join(format!("ido-run-{name}"));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+    fn store(name: &str) -> (crate::test_dir::TestDir, Store) {
+        let dir = crate::test_dir::TestDir::new(&format!("ido-run-{name}"));
         let uid = std::fs::metadata(&dir).unwrap().uid();
         let store = Store::open(&dir.join("state"), &dir.join("run"), uid).unwrap();
         (dir, store)
@@ -348,7 +341,7 @@ mod tests {
 
     #[test]
     fn a_failure_stops_the_run_and_is_recorded() {
-        let (_, store) = store("failure");
+        let (_dir, store) = store("failure");
         store
             .replace(&[
                 entry(1, &["true"]),
@@ -381,7 +374,7 @@ mod tests {
 
     #[test]
     fn an_entry_that_vanished_or_became_blocked_is_skipped_not_run() {
-        let (_, store) = store("skip");
+        let (_dir, store) = store("skip");
         let mut step1 = entry(1, &["true"]);
         step1.group = Some("g".into());
         step1.step = Some(1);
@@ -434,7 +427,7 @@ mod tests {
 
     #[test]
     fn a_command_that_cannot_start_is_a_recorded_failure() {
-        let (_, store) = store("spawn");
+        let (_dir, store) = store("spawn");
         let mut missing_dir = entry(2, &["true"]);
         missing_dir.cwd = Some("/definitely/not/a/dir".into());
         store.replace(&[entry(1, &[]), missing_dir]).unwrap();
@@ -597,7 +590,7 @@ mod tests {
         for absent in [
             PathBuf::from("/nonexistent/xudo"),
             PathBuf::from("xudo"),
-            dir.clone(),
+            dir.path_buf(),
             not_executable,
         ] {
             store
@@ -653,7 +646,7 @@ mod tests {
 
     #[test]
     fn a_held_lock_stops_the_run_before_anything_starts() {
-        let (_, store) = store("locked");
+        let (_dir, store) = store("locked");
         store.replace(&[entry(1, &["true"])]).unwrap();
         let _held = store.lock().unwrap();
         let err = run_ids(&store, &[1], &ctx(), &mut Vec::new()).unwrap_err();
@@ -704,7 +697,7 @@ mod tests {
 
     #[test]
     fn a_tampered_queue_is_refused_before_anything_runs() {
-        let (_, store) = store("tampered");
+        let (_dir, store) = store("tampered");
         std::fs::write(store.queue_path(), "junk\n").unwrap();
         std::fs::set_permissions(
             store.queue_path(),

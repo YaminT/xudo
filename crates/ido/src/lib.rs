@@ -48,6 +48,8 @@ pub mod root_queue;
 pub mod run;
 pub mod status;
 pub mod store;
+#[cfg(test)]
+mod test_dir;
 
 pub use cli::{
     CELEBRATION_NAME, Enqueued, Host, Io, OpenTerminal, XUDO_FRONT_END, command_shows_root_queue,

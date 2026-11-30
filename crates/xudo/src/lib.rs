@@ -42,6 +42,8 @@ pub mod render;
 pub mod rules;
 #[cfg(test)]
 mod test_broker;
+#[cfg(test)]
+mod test_dir;
 pub mod watch;
 
 pub use cli::{

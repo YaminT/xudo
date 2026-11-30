@@ -2057,14 +2057,7 @@ mod tests {
 
     #[test]
     fn sudoers_scan_reads_candidates_and_uses_only_the_canonical_name() {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("target")
-            .join("test-tmp")
-            .join("doctor-sudoers-scan");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("doctor-sudoers-scan");
         std::fs::write(dir.join("xudo.conf"), b"# Managed by xudo.\n").unwrap();
         std::fs::write(dir.join("xudo"), b"# Managed by xudo.\n").unwrap();
         std::fs::write(dir.join("other.conf"), b"operator content\n").unwrap();
@@ -2242,15 +2235,23 @@ mod tests {
 
     /// One rule file, in a directory of the caller's own: the tests run in
     /// parallel, and two sharing a directory delete each other's.
-    fn fixture_rules(name: &str) -> LoadedRules {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("target")
-            .join("test-tmp")
-            .join(format!("doctor-rules-{name}"));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+    /// Rules loaded from a directory of their own, which lives as long as
+    /// the fixture: a test may read the files again.
+    struct RulesFixture {
+        loaded: LoadedRules,
+        _dir: crate::test_dir::TestDir,
+    }
+
+    impl std::ops::Deref for RulesFixture {
+        type Target = LoadedRules;
+
+        fn deref(&self) -> &LoadedRules {
+            &self.loaded
+        }
+    }
+
+    fn fixture_rules(name: &str) -> RulesFixture {
+        let dir = crate::test_dir::TestDir::new(&format!("doctor-rules-{name}"));
         std::fs::write(
             dir.join("10-rules.toml"),
             "[[action]]\nid = \"xudo.svc.restart\"\ntier = \"svc-control\"\n\
@@ -2258,7 +2259,10 @@ mod tests {
              \"daemon-reload\" } },\n]\n",
         )
         .unwrap();
-        LoadedRules::from_dir(&dir).unwrap()
+        RulesFixture {
+            loaded: LoadedRules::from_dir(&dir).unwrap(),
+            _dir: dir,
+        }
     }
 
     #[test]
@@ -2287,18 +2291,14 @@ mod tests {
         assert!(text.contains("protect rule missing shipped deny rule xudo.protect.pkg-remove"));
     }
 
-    fn fixture_with_protect_rule(name: &str, clauses: &str) -> LoadedRules {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("target")
-            .join("test-tmp")
-            .join(format!("doctor-protect-{name}"));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+    fn fixture_with_protect_rule(name: &str, clauses: &str) -> RulesFixture {
+        let dir = crate::test_dir::TestDir::new(&format!("doctor-protect-{name}"));
         std::fs::write(dir.join("10-actions.toml"), "[[action]]\nid = \"xudo.svc.restart\"\ntier = \"svc-control\"\nexe = \"/usr/bin/systemctl\"\nargs = [{ name = \"verb\", matcher = { literal = \"daemon-reload\" } }]\n").unwrap();
         std::fs::write(dir.join("20-protect.toml"), format!("[[deny]]\nid = \"xudo.protect.pkg-remove\"\nreason = \"protect core packages\"\nprogram = [\"apt-get\"]\nall = {clauses}\n")).unwrap();
-        LoadedRules::from_dir(&dir).unwrap()
+        RulesFixture {
+            loaded: LoadedRules::from_dir(&dir).unwrap(),
+            _dir: dir,
+        }
     }
 
     #[test]
@@ -2544,14 +2544,7 @@ mod tests {
 
     #[test]
     fn doctor_reports_an_open_unit_matcher() {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("target")
-            .join("test-tmp")
-            .join("doctor-open-unit");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("doctor-open-unit");
         std::fs::write(
             dir.join("20-services.toml"),
             "[[action]]\nid = \"xudo.svc.lifecycle\"\ntier = \"svc-control\"\n\
@@ -2637,13 +2630,7 @@ mod tests {
 
     #[test]
     fn doctor_reports_a_session_way_entry_as_a_registry_fault() {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("target")
-            .join("test-tmp")
-            .join("doctor-session-way");
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::test_dir::TestDir::new("doctor-session-way");
         let rules = dir.join("rules.d");
         std::fs::create_dir_all(&rules).unwrap();
         std::fs::create_dir_all(dir.join("harnesses.d")).unwrap();
@@ -2666,13 +2653,7 @@ mod tests {
 
     #[test]
     fn doctor_reports_a_registry_fault_and_a_passwd_fault() {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("target")
-            .join("test-tmp")
-            .join("doctor-registry-fault");
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::test_dir::TestDir::new("doctor-registry-fault");
         let rules = dir.join("rules.d");
         std::fs::create_dir_all(&rules).unwrap();
         std::fs::create_dir_all(dir.join("harnesses.d")).unwrap();

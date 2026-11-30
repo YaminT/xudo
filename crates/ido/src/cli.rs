@@ -882,18 +882,32 @@ mod tests {
 
     use super::*;
 
+    /// A host whose home is a directory of its own, removed with it.
+    struct TestHost {
+        host: Host,
+        _root: crate::test_dir::TestDir,
+    }
+
+    impl std::ops::Deref for TestHost {
+        type Target = Host;
+
+        fn deref(&self) -> &Host {
+            &self.host
+        }
+    }
+
+    impl std::ops::DerefMut for TestHost {
+        fn deref_mut(&mut self) -> &mut Host {
+            &mut self.host
+        }
+    }
+
     /// A fresh home under the workspace target dir — never `/tmp`.
-    fn host(name: &str) -> Host {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("target")
-            .join("test-tmp")
-            .join(format!("ido-cli-{name}"));
-        let _ = std::fs::remove_dir_all(&root);
+    fn host(name: &str) -> TestHost {
+        let root = crate::test_dir::TestDir::new(&format!("ido-cli-{name}"));
         std::fs::create_dir_all(root.join("work")).unwrap();
         let uid = std::fs::metadata(&root).unwrap().uid();
-        Host {
+        let host = Host {
             home: Some(root.join("home")),
             xdg_config_home: None,
             xdg_state_home: None,
@@ -913,7 +927,8 @@ mod tests {
             root_entries: Vec::new(),
             root_queue_unavailable: false,
             root_release: None,
-        }
+        };
+        TestHost { host, _root: root }
     }
 
     #[test]
@@ -1036,7 +1051,7 @@ mod tests {
             .collect()
     }
 
-    fn tty(mut host: Host) -> Host {
+    fn tty(mut host: TestHost) -> TestHost {
         host.stdin_tty = true;
         host.stdout_tty = true;
         host
@@ -1765,10 +1780,7 @@ mod tests {
     #[test]
     fn a_root_held_entry_runs_and_releases_only_through_the_broker() {
         let id = "cd".repeat(32);
-        let dir =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/test-tmp/ido-root-run");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("ido-root-run");
         let script = dir.join("xudo");
         let record = dir.join("argv");
         std::fs::write(
@@ -1984,7 +1996,10 @@ mod tests {
                 out.err
             );
         }
-        let picker = ido(&tty(h.clone()), &[]);
+        let mut on_a_tty = h.clone();
+        on_a_tty.stdin_tty = true;
+        on_a_tty.stdout_tty = true;
+        let picker = ido(&on_a_tty, &[]);
         assert!(picker.err.contains("cannot be parsed"), "{}", picker.err);
 
         let log = store(&h).unwrap().log_path().to_path_buf();

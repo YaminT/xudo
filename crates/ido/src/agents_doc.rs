@@ -267,16 +267,8 @@ mod tests {
 
     use super::*;
 
-    fn scratch(name: &str) -> PathBuf {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("target")
-            .join("test-tmp")
-            .join(format!("ido-add-{name}"));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    fn scratch(name: &str) -> crate::test_dir::TestDir {
+        crate::test_dir::TestDir::new(&format!("ido-add-{name}"))
     }
 
     #[test]
@@ -326,7 +318,8 @@ commands\n\nQueue them with `ido queue`.\n<!-- ido:end -->\n";
         );
 
         // Through `add`: one backup of the v1 file, then nothing more to do.
-        let file = scratch("v1-to-v2").join("AGENTS.md");
+        let dir = scratch("v1-to-v2");
+        let file = dir.join("AGENTS.md");
         std::fs::write(&file, &old).unwrap();
         assert_eq!(add(&file).unwrap(), Added::Updated(file.clone()));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), new);
