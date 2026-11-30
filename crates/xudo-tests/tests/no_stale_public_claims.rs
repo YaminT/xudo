@@ -655,3 +655,81 @@ fn the_approval_check_catches_permanent_claims_and_allows_the_beta_status() {
         "Passwordless execution is off by default and can be enabled by root."
     ));
 }
+
+/// The old invariant 3 promised that every human decision, `xudo watch`
+/// included, is made where the requester cannot answer it. A process of the
+/// requester's uid can open a pty in a new session and answer a watch prompt,
+/// so a sentence that promises that again is stale.
+fn stale_invariant_three_claim(flat: &str) -> bool {
+    [
+        "never from its stdin, stdout, or /dev/tty",
+        "narrower than invariant 3 reads",
+        "out-of-band watch approval",
+        "no agent can answer a human confirmation from its own terminal",
+        "or the optional xudo watch check on the human path) is decided",
+        "a reviewer must make human decisions outside the requesting process tree",
+    ]
+    .iter()
+    .any(|claim| flat.contains(claim))
+}
+
+#[test]
+fn no_public_page_says_a_watch_approval_is_out_of_the_requesters_reach() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut pages = public_pages();
+    for file in [
+        "docs/man/xudo-rules.5",
+        "docs/man/ido.1",
+        "llms.txt",
+        "site/llms.txt",
+    ] {
+        let text = fs::read_to_string(root.join(file)).unwrap();
+        pages.push((file.to_owned(), flatten_claim(&text)));
+    }
+    for (file, flat) in pages {
+        assert!(!stale_invariant_three_claim(&flat), "{file}");
+    }
+}
+
+#[test]
+fn invariant_three_names_the_channels_the_agent_path_depends_on() {
+    for (file, flat) in public_pages() {
+        if ["howiwork.md", "SECURITY.md", "security.html"].contains(&file.as_str()) {
+            for needle in [
+                "the password prompt of the machine's own sudo (xudo never sees the password)",
+                "a reviewer account that is never a harness account or user",
+                "root through the machine's own sudo",
+                "optional extra on the human path, off by default",
+                "the agent path never depends on it",
+            ] {
+                assert!(flat.contains(needle), "{file}: {needle}");
+            }
+        }
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let how = flatten_claim(&fs::read_to_string(root.join("howiwork.md")).unwrap());
+    assert!(how.contains(
+        "a human decision the agent path depends on is made where the requester cannot answer it"
+    ));
+    assert!(how.contains("it does not claim to separate a same-uid requester"));
+}
+
+#[test]
+fn the_invariant_three_check_catches_the_old_overclaim() {
+    let old = flatten_claim(
+        "3. **A human decision is made where the requester cannot answer it.** Anything that \
+         needs a human (an `ido` entry, or the optional `xudo watch` check on the human path) is \
+         decided by the human on a channel the requesting process tree cannot answer: never \
+         from its stdin, stdout, or `/dev/tty`.",
+    );
+    assert!(stale_invariant_three_claim(&old));
+    assert!(stale_invariant_three_claim(&flatten_claim(
+        "a rule that requires confirmation also requires an out-of-band\nwatch approval"
+    )));
+    let new = flatten_claim(
+        "`xudo watch` (`confirm_human_path`) is an optional extra on the human path, off by \
+         default: it does not claim to separate a same-uid requester, and the agent path never \
+         depends on it.",
+    );
+    assert!(!stale_invariant_three_claim(&new));
+}

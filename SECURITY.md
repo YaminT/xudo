@@ -32,11 +32,16 @@ nothing, and `xudo doctor` shows the agent path as `disabled`. At 0,
 off; it takes effect only after `sudo sysctl --system` or reboot, and then the
 install turns the path on.
 
-`xudo watch` requires only a different session, a different terminal and a
-pty or virtual console for a watcher of the requester's own uid: a process of
-that uid can open a pty in a new session and answer its own prompt. Treat a
-watch approval as an extra check on the human path; the password at `-auth`
-still applies.
+The human decisions the agent path depends on are made where the requester
+cannot answer them: the password prompt of the machine's own `sudo` (xudo
+never sees the password), a reviewer account that is never a harness account
+or user, and root through the machine's own `sudo`. `xudo watch`
+(`confirm_human_path`) is an optional extra on the human path, off by default,
+and the agent path never depends on it. It requires only a different session,
+a different terminal and a pty or virtual console for a watcher of the
+requester's own uid: a process of that uid can open a pty in a new session and
+answer its own prompt. Treat a watch approval as an extra check on the human
+path; the password at `-auth` still applies.
 
 ## Security boundary
 
@@ -77,8 +82,8 @@ host configuration responsibility.
   and argument length, but no later arguments and no digest. A process can
   rewrite its title, and a failed read is recorded as `unavailable`. Hints
   never change an authorization decision.
-- A reviewer must make human decisions outside the requesting process tree.
-  Root-held `ask-human` entries are written by the broker and read through it;
+- An `ask-human` entry is decided by a reviewer account that is never a
+  harness account or user. Root-held `ask-human` entries are written by the broker and read through it;
   the requester can see its own entry but cannot edit, claim, release, or
   answer it. `ido` asks the broker to release or run an entry; it does not
   rewrite queue files. The reviewer rechecks policy and enters the host

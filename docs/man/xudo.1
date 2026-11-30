@@ -493,8 +493,11 @@ The keys are
 (default true), and
 .BR use_pty ,
 which is compiled in as true and is refused if set.
-When enabled, a rule that requires confirmation also requires an out-of-band
-watch approval; the password alone does not satisfy it.
+When enabled, a rule that requires confirmation also requires a watch
+approval from another session and terminal; the password alone does not
+satisfy it. A process of the requester's own uid can answer that approval, so
+it is an extra check on the human path, not proof of a human, and the agent
+path never depends on it.
 The command marks security-relevant settings and says they are never
 settable from the environment.
 This binary does not read the environment for them.
