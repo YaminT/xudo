@@ -19,6 +19,35 @@ esac
 if [ "$1" = purge ]; then
     deb-systemd-helper purge xudod.socket >/dev/null || true
     deb-systemd-helper purge xudo-pasban.timer >/dev/null || true
-    rm -rf /etc/xudo /var/lib/xudo /run/xudo
+    # What `xudo agent enrol` wrote outside /etc/xudo: its drop-in, while it
+    # still starts with xudo's marker, and the directory once empty. An
+    # operator's own drop-in beside it stays. A dangling enablement link goes.
+    for conf in /etc/systemd/system/xudo-agent@*.service.d/10-xudo.conf; do
+        { [ -f "$conf" ] && [ ! -L "$conf" ]; } || continue
+        if [ "$(head -n 1 "$conf")" = '# Managed by xudo.' ]; then
+            rm -f "$conf"
+            rmdir "${conf%/*}" 2>/dev/null || true
+        fi
+    done
+    for link in /etc/systemd/system/*.wants/xudo-agent@*.service; do
+        if [ -L "$link" ] && [ ! -e "$link" ]; then rm -f "$link"; fi
+    done
+    # Credentials files under /etc/xudo/agents are the operator's: kept.
+    kept=
+    for env in /etc/xudo/agents/*.env; do
+        if [ -f "$env" ]; then kept="$kept $env"; fi
+    done
+    if [ -n "$kept" ]; then
+        find /etc/xudo -mindepth 1 -maxdepth 1 ! -name agents -exec rm -rf {} +
+        printf 'xudo: kept the harness credentials files:%s
+' "$kept" >&2
+    else
+        rm -rf /etc/xudo
+    fi
+    # The audit log goes with a purge, as before; a remove keeps it.
+    rm -rf /var/lib/xudo /run/xudo
+    # Only the group the package made. xudo-agent, which enrol makes, and
+    # every account stay: a deleted group's gid can be reused.
     ! getent group xudo >/dev/null || groupdel xudo
+    if [ -d /run/systemd/system ]; then systemctl --system daemon-reload >/dev/null || true; fi
 fi

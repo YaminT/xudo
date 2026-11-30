@@ -122,6 +122,16 @@ All notable changes to xudo are documented here. This project follows
 
 ### Security
 
+- `apt remove` now disables every `xudo-agent@<label>` unit it stops, so no
+  enablement link to the removed template stays, and names the enrolled
+  harnesses with `sudo xudo agent remove <label>` as the way to clear one.
+  `apt purge` removes each agent drop-in that still starts with xudo's marker
+  (an operator's drop-in beside it stays) and any dangling enablement link,
+  keeps the credentials files under `/etc/xudo/agents` (it used to delete
+  them with `/etc/xudo`), and never deletes an account or the `xudo-agent`
+  group. A remove keeps the audit log; a purge deletes it, as before. The deb
+  and systemd lanes assert each leftover.
+
 - A harness registry file with `way = "session"` is refused at load with
   "the session way is not supported: run the harness as a separate service
   account (xudo agent enrol)". A harness that shares the human's uid cannot

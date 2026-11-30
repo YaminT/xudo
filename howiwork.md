@@ -108,6 +108,15 @@ An upgrade or plain `xudo install` turns the agent path off. `--uninstall`
 removes only exact files xudo manages; an edited ptrace-scope file is left in
 place with a warning.
 
+Removing the package (`apt remove`) stops and disables every
+`xudo-agent@<label>` unit and names the enrolled harnesses; their drop-ins and
+registry entries stay. `apt purge` then removes each drop-in that still starts
+with xudo's marker, the registry, the rules and `/var/lib/xudo` with the audit
+log (a remove keeps the log), and the `xudo` group. It keeps the credentials
+files under `/etc/xudo/agents`, every account, and the `xudo-agent` group, whose
+gid a deleted group would free for reuse. Remove a harness completely with
+`sudo xudo agent remove <label>` before removing xudo.
+
 ## Rules and outcomes
 
 Rules are TOML files owned by root under `/etc/xudo/rules.d`. Each action names
