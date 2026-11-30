@@ -129,7 +129,7 @@ fn shipped_rule_tests_pass() {
     // purpose, so a file that silently lost its tests cannot pass.
     assert_eq!(
         tests.len(),
-        32,
+        33,
         "the shipped test count changed: update this"
     );
     let results = xudo_policy::run_tests(&rules, &tests, &human(), Settings::default());
@@ -1512,13 +1512,61 @@ fn denies_package_removal_via_install_trailing_hyphen() {
         let decision = evaluate_command(
             &load_all(),
             &human(),
-            &Arg::from("/usr/bin/apt-get"),
+            &Arg::from("/usr/bin/apt"),
             &Argv::new(args),
             Settings::default(),
         );
         assert_eq!(decision.verdict, Verdict::Deny, "{name} was accepted");
         assert_eq!(decision.denial, Some(DenialCode::ArgvRejected));
     }
+}
+
+/// The shipped install and dry-run actions as a command line, under `exe`.
+fn install_command(exe: &str, names: &[&str]) -> xudo_policy::Decision {
+    evaluate_command(
+        &load_all(),
+        &human(),
+        &Arg::from(exe),
+        &Argv::new(install_argv(names)),
+        Settings::default(),
+    )
+}
+
+#[test]
+fn install_actions_run_through_the_apt_front_end() {
+    // apt-get reads a name that is no exact package as a regular expression
+    // (`x.y+` plans hundreds of installs, `su.o` selects sudo); apt, keyed on
+    // its argv[0], does not. Both install shapes must name apt.
+    let rules = load_all();
+    for id in ["xudo.pkg.install", "xudo.pkg.dry-run-install"] {
+        let action = rules
+            .actions()
+            .iter()
+            .find(|action| action.id.as_str() == id)
+            .unwrap();
+        assert_eq!(action.exe.as_bytes(), b"/usr/bin/apt", "{id}");
+    }
+}
+
+#[test]
+fn apt_get_install_of_a_regex_looking_name_has_no_rule() {
+    // Attack: a deb-name that apt-get expands. No shipped action installs
+    // through apt-get, so the whole shape is refused.
+    for name in ["x.y+", "a.b", "su.o", "openssh-s.rver", "ripgrep"] {
+        let decision = install_command("/usr/bin/apt-get", &[name]);
+        assert_eq!(decision.verdict, Verdict::Deny, "{name}");
+    }
+    // Through apt the same names reach apt, which refuses them itself
+    // ("Unable to locate package"); real dotted names install.
+    for name in ["x.y+", "su.o", "python3.13", "g++", "libstdc++6"] {
+        let decision = install_command("/usr/bin/apt", &[name]);
+        assert_eq!(decision.verdict, Verdict::Allow, "{name}");
+    }
+    // A name the protect rule reads as a pattern on any front end.
+    assert_eq!(
+        install_command("/usr/bin/apt", &["sudo."]).verdict,
+        Verdict::Deny
+    );
 }
 
 #[test]
@@ -1533,7 +1581,7 @@ fn install_without_no_remove_is_not_accepted() {
     let decision = evaluate_command(
         &load_all(),
         &human(),
-        &Arg::from("/usr/bin/apt-get"),
+        &Arg::from("/usr/bin/apt"),
         &Argv::new(args.to_vec()),
         Settings::default(),
     );
@@ -1628,9 +1676,9 @@ proptest! {
         }
 
         let shapes: &[(&str, &[&str])] = &[
-            ("/usr/bin/apt-get", INSTALL_PREFIX),
+            ("/usr/bin/apt", INSTALL_PREFIX),
             ("/usr/bin/apt-get", &["-y", "remove", "--"]),
-            ("/usr/bin/apt-get", &["-s", "install", "--"]),
+            ("/usr/bin/apt", &["-s", "install", "--"]),
         ];
         for (program, prefix) in shapes {
             let mut argv = prefix.to_vec();

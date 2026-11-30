@@ -148,6 +148,27 @@ All notable changes to xudo are documented here. This project follows
   (`every_named_invisible_is_removed`, `every_range_boundary_is_exact`,
   `no_output_char_is_invisible`). NBSP, ideographic spaces and private-use
   glyphs are now removed and reported too.
+- The shipped `xudo.pkg.install` and `xudo.pkg.dry-run-install` actions run
+  `/usr/bin/apt` instead of `/usr/bin/apt-get`. `apt-get` reads a package name
+  that is no exact package as an unanchored regular expression, so the
+  allowed `install -- x.y+` planned hundreds of installs (Debian 13 and Ubuntu
+  24.04) and `su.o` selected sudo (611 installs on Ubuntu 26.04), and
+  `--no-remove` was the only thing that kept them from removals. `apt` turns
+  `APT::Cmd::Pattern-Only` on, keyed on its argv[0], so it refuses those names
+  and still installs exact ones such as `g++`, `libstdc++6` and `python3.13`
+  (checked in Docker on Debian 13 apt 3.0.4, Ubuntu 24.04 apt 2.8.3 and
+  Ubuntu 26.04 apt 3.2.0). The same argv through `apt-get` now matches no
+  rule. A new GTFOBins waiver covers `/usr/bin/apt`
+  (`install_actions_run_through_the_apt_front_end`,
+  `apt_get_install_of_a_regex_looking_name_has_no_rule`).
+- `any-deb-name` deny clauses also compare an `apt-get` operand as the regex
+  `apt-get` reads it as: `su.o`, `sud+o` and `openssh-s.rver` were compared
+  as literals and missed the protected `sudo` and `openssh-server`. Under
+  `apt-get`, `g++` now matches the shipped protect rule (its stripped form
+  `g+` would select `rsyslog`); use `apt`, which reads names literally
+  (`denies_install_via_interior_dot_pattern_su_dot_o`,
+  `denies_install_via_interior_plus_pattern_sud_plus_o`,
+  `denies_install_via_openssh_s_dot_rver`).
 - While the harness registry faults, the password gate still refuses an
   agent's account without a reviewer's approval. A faulted registry is empty,
   so it named no agent account and the `-auth` refusals for one lapsed; now

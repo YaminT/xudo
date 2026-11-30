@@ -19,6 +19,16 @@
 # because `apt-get -o DPkg::Pre-Invoke::='...'` is a /bin/sh-as-root injection
 # through a rule that only meant to install a package.
 #
+# Install runs through /usr/bin/apt, not apt-get. apt-get reads a name that
+# is no exact package as an unanchored regular expression: `x.y+` installs
+# hundreds of packages and `su.o` selects sudo, yet both are deb-names, and
+# python3.13 or g++ look the same to a matcher that cannot see the archive.
+# apt's own front end turns APT::Cmd::Pattern-Only on, keyed on its argv[0]
+# basename (the gate execs it as /usr/bin/apt), so such a name is refused
+# ("Unable to locate package") and an exact one still installs. apt prints a
+# warning that its command line is not stable; the options used here are the
+# ones apt-get also takes. -o, which could turn the key off, stays refused.
+#
 # Removal is capped at 10 names and requires confirmation. It uses
 # deb-name-literal (deb-name, and no "." or "+" anywhere). apt-get reads a
 # name containing either, when it is not an exact cache hit, as an unanchored
@@ -30,7 +40,7 @@
 [[action]]
 id = "xudo.pkg.install"
 tier = "pkg-install"
-exe = "/usr/bin/apt-get"
+exe = "/usr/bin/apt"
 args = [
   { name = "assume-yes", matcher = { literal = "-y" } },
   { name = "no-recommends", matcher = { literal = "--no-install-recommends" } },
@@ -63,8 +73,9 @@ id = "xudo.pkg.dry-run-install"
 tier = "diag-read"
 # Simulation only. `-s install` previews an install. It is not a removal
 # preview: no code asks the broker to run this action, and a trailing hyphen
-# is not a package name, so this action cannot express a removal.
-exe = "/usr/bin/apt-get"
+# is not a package name, so this action cannot express a removal. Through apt
+# for the same reason as install: a dotted name is never a regex.
+exe = "/usr/bin/apt"
 args = [
   { name = "simulate", matcher = { literal = "-s" } },
   { name = "verb", matcher = { literal = "install" } },
@@ -76,7 +87,7 @@ args = [
 
 [[test]]
 argv = [
-  "/usr/bin/apt-get",
+  "/usr/bin/apt",
   "-y",
   "--no-install-recommends",
   "--no-remove",
@@ -86,6 +97,19 @@ argv = [
 ]
 expect = "allow"
 action = "xudo.pkg.install"
+
+[[test]]
+argv = [
+  "/usr/bin/apt-get",
+  "-y",
+  "--no-install-recommends",
+  "--no-remove",
+  "install",
+  "--",
+  "x.y+",
+]
+expect = "deny"
+reason = "apt-get reads a name that is no package as a regular expression"
 
 [[test]]
 argv = ["/usr/bin/apt-get", "update"]
@@ -104,13 +128,13 @@ expect = "deny"
 reason = "a dotted name is an unanchored regular expression on remove"
 
 [[test]]
-argv = ["/usr/bin/apt-get", "-s", "install", "--", "ripgrep"]
+argv = ["/usr/bin/apt", "-s", "install", "--", "ripgrep"]
 expect = "allow"
 action = "xudo.pkg.dry-run-install"
 
 [[test]]
 argv = [
-  "/usr/bin/apt-get",
+  "/usr/bin/apt",
   "-y",
   "--no-install-recommends",
   "--no-remove",
@@ -123,7 +147,7 @@ reason = "near miss: a local file is not a package name"
 
 [[test]]
 argv = [
-  "/usr/bin/apt-get",
+  "/usr/bin/apt",
   "-y",
   "--no-install-recommends",
   "--no-remove",
@@ -136,7 +160,7 @@ reason = "a trailing hyphen removes the package through install"
 
 [[test]]
 argv = [
-  "/usr/bin/apt-get",
+  "/usr/bin/apt",
   "-o",
   "DPkg::Pre-Invoke::=/bin/sh",
   "-y",

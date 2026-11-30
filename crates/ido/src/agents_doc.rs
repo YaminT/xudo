@@ -41,7 +41,7 @@ Queue them for the user instead:
 
 Example:
 
-    ido queue --root -m \"install ripgrep for code search\" -- /usr/bin/apt-get -y --no-install-recommends --no-remove install -- ripgrep
+    ido queue --root -m \"install ripgrep for code search\" -- /usr/bin/apt -y --no-install-recommends --no-remove install -- ripgrep
 
 The user runs `ido` later and picks what to run; do not wait or ask them to run commands by hand.
 The broker's root-owned `xudo` `ask-human` entries are visible to requesters, who cannot edit, claim, release, or answer them; `ido` asks the broker to release or run an entry and does not rewrite queue files.
@@ -339,7 +339,7 @@ commands\n\nQueue them with `ido queue`.\n<!-- ido:end -->\n";
     #[test]
     fn the_example_an_agent_copies_is_a_root_queue_command_with_an_absolute_program() {
         assert!(BLOCK.contains(
-            "ido queue --root -m \"install ripgrep for code search\" -- /usr/bin/apt-get -y \
+            "ido queue --root -m \"install ripgrep for code search\" -- /usr/bin/apt -y \
 --no-install-recommends --no-remove install -- ripgrep"
         ));
         let old = format!("{}\nold example\n{END}\n", "<!-- ido:begin v2 -->");

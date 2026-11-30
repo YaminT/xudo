@@ -520,13 +520,26 @@ a name containing
 .B .
 or
 .B +
-that is not an exact cache hit is read as an unanchored regular expression.
-On install it can select many packages, and it cannot remove one because the
-install action requires
-.BR \-\-no\-remove ,
-so
-.B deb\-name
-is unchanged there.
+that is not an exact cache hit is read as an unanchored regular expression:
+.B x.y+
+plans hundreds of installs and
+.B su.o
+selects
+.BR sudo .
+So the shipped install and dry-run actions run
+.BR /usr/bin/apt ,
+which keeps
+.B APT::Cmd::Pattern\-Only
+on (keyed on its own name): such a name is refused as an unknown package and
+an exact one, such as
+.BR python3.13 ,
+installs.
+An operator rule that installs through
+.B apt\-get
+inherits the regex reading; prefer
+.BR apt ,
+or list the names with
+.BR one\-of .
 On remove it can select many packages under a single confirmation, and a
 trailing
 .B +
@@ -712,7 +725,24 @@ protected package. Valid literal Debian names, including names with
 .B .
 or
 .BR + ,
-are compared exactly.
+are compared exactly, and for
+.B apt\-get
+also as the regular expression it reads them as: a name that could select a
+listed package
+.RB ( su.o ,
+.BR sud+o ,
+.BR openssh\-s.rver )
+matches, and so does
+.BR g++ ,
+whose stripped form
+.B g+
+would select
+.B rsyslog
+if no
+.B g++
+existed.
+.B apt
+reads none of them as a regex, so for it they are compared exactly.
 .PP
 These name checks see only the explicit argv operands. They cannot identify
 indirect removals, such as an apt conflict that removes
