@@ -42,6 +42,19 @@ All notable changes to xudo are documented here. This project follows
 
 ### Tests
 
+- A new lane, `just upgrade-from-published` (CI job `upgrade-published`, on
+  amd64 and arm64), tests the upgrade users really do: it downloads the
+  published `v0.1.0-beta.2` package, checks it against `SHA256SUMS` and both
+  against their cosign bundles with the release identity, installs it under
+  systemd in Debian 13, Ubuntu 24.04 and 26.04, runs `xudo exec` as a group
+  member, upgrades to the package built from the tree, and asserts the
+  human-only sudoers text naming an existing gate file, the socket and timer,
+  `xudo exec` and `xudo doctor` again, the upgrade's notice, and an audit
+  chain that verifies across beta.2 and new records; then remove, purge and a
+  fresh install. It needs Docker and the network, so it is not in
+  `just verify`, and it fails rather than skips when the release cannot be
+  fetched. `ci/deb/run.sh` still builds its old package from the tree.
+
 - Test fixtures under `target/test-tmp` get a directory of their own per call
   (`<name>-<pid>-<n>`, removed on drop): four doctor tests shared
   `doctor-rules-4` and deleted it from under each other in parallel, which

@@ -102,7 +102,7 @@ fn every_cargo_auditable_pin_is_the_same_one_the_deb_recipe_expects() {
             pins.push(rest[..end].to_owned());
         }
     }
-    assert_eq!(pins.len(), 4, "{pins:?}");
+    assert_eq!(pins.len(), 5, "{pins:?}");
     let justfile = read("justfile");
     let recipe_pin = justfile
         .lines()

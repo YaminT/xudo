@@ -377,6 +377,16 @@ deb:
 deb-test: deb
     ci/deb/run.sh {{musl_triple}}
 
+# The upgrade users really do: the PUBLISHED v0.1.0-beta.2 .deb, its SHA256SUMS
+# entry and its cosign bundle verified with the README's identity, installed in
+# Debian 13, Ubuntu 24.04 and 26.04 under systemd, used by a group member, then
+# upgraded to the .deb built here: the rule, the units, `xudo exec`, `xudo
+# doctor` and the audit chain across both versions are asserted, then remove
+# and purge. Needs Docker AND the network (GitHub releases), so it is not in
+# `verify`; it fails, never skips, when the release cannot be fetched.
+upgrade-from-published: deb
+    ci/deb/upgrade-published.sh --new-deb "$(ls target/deb/xudo_*.deb)" --expect-upgrade-msg 'passwordless agent path is off'
+
 # The same package with systemd as PID 1: the socket really starts, the
 # postinst probe runs, a group member types a password on a pty, the audit
 # trail is checked, and remove stops the socket. Needs Docker.
@@ -418,7 +428,7 @@ setup: install-hooks
 # a job in .github/workflows/ci.yml runs is here or in `verify`, except the two
 # fuzz recipes, which need nightly; `crates/xudo-tests/tests/ci_lanes.rs` fails
 # the build when one is missing.
-ci: verify check-linux miri units differential root-test install-root deb-test sbom-check systemd-test telemetry repro
+ci: verify check-linux miri units differential root-test install-root deb-test sbom-check systemd-test upgrade-from-published telemetry repro
 
 clean:
     cargo clean
