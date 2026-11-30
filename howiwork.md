@@ -218,8 +218,11 @@ cosign verify-blob --bundle xudo_<ver>_<arch>.deb.cosign.bundle \
 sudo apt install ./xudo_<ver>_<arch>.deb
 ```
 
-Replace `<ver>`, `<arch>`, and `<tag>` with the package version, `amd64` or
-`arm64`, and Git tag shown by the release. xudo has no `curl | sh` installer.
+Replace `<ver>`, `<arch>`, and `<tag>` with the version as the release's file
+names spell it, `amd64` or `arm64`, and the Git tag. GitHub turns the `~` of a
+Debian version into `.` in asset names, so for tag `v0.1.0-beta.3` the file is
+`xudo_0.1.0.beta.3_arm64.deb` (`<ver>` is `0.1.0.beta.3`), while `SHA256SUMS`
+keeps the `~`, which is why the check above rewrites it. xudo has no `curl | sh` installer.
 
 ## Limits
 

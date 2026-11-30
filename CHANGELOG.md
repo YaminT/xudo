@@ -9,36 +9,66 @@ All notable changes to xudo are documented here. This project follows
 
 ### Summary
 
-- This beta ships the **agent path**: a harness that root enrolled as its
-  own service account (`sudo xudo agent enrol`), running inside its
-  root-created unit `xudo-agent@<label>.service`, can run a command that an
-  exact root-owned rule grants it, without a password. It is **off by
-  default** and opt-in: the package and a plain `xudo install` install only
-  the password-authenticated rule, and root turns the path on with
-  `sudo xudo install --agent-path` (sudo or sudo-rs, not OpenDoas) after
-  enrolling a harness and installing a rule that names it. Every other
-  request takes the human path, where the machine's own `sudo` asks the
-  password, waits in the root-held `ido` queue for a reviewer, or is denied.
+- This beta ships the **agent path**, off by default. A harness that root
+  enrolled as its own service account, running in its root-made unit
+  `xudo-agent@<label>.service`, may run a command an exact root-written rule
+  grants it without a password, once root opts in with
+  `sudo xudo install --agent-path`. Everyone and everything else takes the
+  password the machine's own `sudo` asks, waits in the root-held `ido` queue
+  for a reviewer, or is denied.
 - Not in this release: the session way (a harness in the human's own
-  account) is refused at load; there is no attach mode for an already
-  running harness; there is no Landlock confinement; and xudo has not had an
-  external security audit.
-- Upgrading: a package upgrade runs a plain `xudo install`, which turns the
-  agent path off; run `sudo xudo install --agent-path` again after every
-  upgrade. The agent path now needs `kernel.yama.ptrace_scope` 1 or more:
-  `--agent-path` refuses while the live value is 0 or cannot be read, and the
-  broker and the gate read it again on every passwordless run.
-  `--raise-ptrace-scope` writes a sysctl drop-in that takes effect after
+  account), an attach mode for a running harness, Landlock confinement, and
+  an external security audit.
+
+### Breaking
+
+- A rule that lists a harness must set `outcome`; there is no default.
+- A harness `[[operation]]` rule (`remove-path`) must set `owners` and
+  `outcome = "allow"`.
+- A harness registry file with `way = "session"` is refused at load with "the
+  session way is not supported: run the harness as a separate service account
+  (xudo agent enrol)", and the whole registry then fails closed: no harness is
+  armed until the file is gone. `xudo agent remove` refuses while the registry
+  does not load, so delete it (`sudo rm /etc/xudo/harnesses.d/<label>.toml`)
+  and enrol the harness again as its own account with `sudo xudo agent enrol`.
+- New broker refusal codes 18 (`harness_not_granted`) and 19
+  (`ptrace_scope_open`), and a new denial code `ask_human` for an
+  `outcome = "ask-human"` rule.
+- Audit records gain `hint_comm`, `hint_exe`, `hint_cmdline` and
+  `hint_claudecode` evidence lines. They are recorded, never decided on, and
+  a beta.2 chain still verifies with beta.3 records after it.
+- The broker unit drops `ProcSubset=pid`.
+- A new conffile, `/etc/xudo/rules.d/00-protect.toml`, refuses apt and dpkg
+  removal of xudo, sudo, sudo-rs, apparmor and other core packages, whatever
+  an operator rule allows.
+- The shipped install and dry-run actions run `/usr/bin/apt` instead of
+  `/usr/bin/apt-get`, so the same argv through `apt-get` now matches no rule.
+- The agent path needs `kernel.yama.ptrace_scope` 1 or more.
+- An enrolled harness account must keep a locked password and no logins, SSH
+  keys or cron jobs.
+
+### Upgrading
+
+- A package upgrade runs a plain `xudo install`, which turns the agent path
+  off. Run `sudo xudo install --agent-path` again after every upgrade.
+- `--agent-path` refuses while `kernel.yama.ptrace_scope` is 0 or cannot be
+  read; `--raise-ptrace-scope` writes a sysctl drop-in that takes effect after
   `sudo sysctl --system` or a reboot.
-- **Breaking:** a rule that lists a harness must set `outcome` (there is no
-  default); a harness `[[operation]]` rule (`remove-path`) must set `owners`
-  and `outcome = "allow"`; a harness registry file with `way = "session"` is
-  refused at load with the fixed text "the session way is not supported: run
-  the harness as a separate service account (xudo agent enrol)", and the whole
-  registry fails closed (no harness is armed) until it is removed. `xudo agent
-  remove` refuses while the registry does not load, so delete the file
-  (`sudo rm /etc/xudo/harnesses.d/<label>.toml`) and enrol the harness again as
-  its own service account with `sudo xudo agent enrol`.
+- `30-packages.toml` changed (install through `apt`). An unedited copy is
+  replaced; an edited one is yours to merge: dpkg asks, and a non-interactive
+  upgrade keeps your file, whose install rule still runs `apt-get`.
+- `00-protect.toml` installs silently. `xudo doctor` says when a shipped
+  protect rule is missing.
+- Join the `xudo` group (`sudo usermod -aG xudo "$USER"`, log in again) and
+  run `xudo doctor`: the package adds nobody.
+
+### Off by default
+
+- Nothing the package installs names a `NOPASSWD` line. The passwordless
+  sudoers line exists only after `sudo xudo install --agent-path`.
+- `/usr/libexec/xudo/xudo-gate-nopass` ships inert: no sudoers text names it
+  until that opt-in, and run directly it refuses everything.
+- `xudo watch` (`confirm_human_path`) is off.
 
 ### Tests
 
@@ -110,7 +140,7 @@ All notable changes to xudo are documented here. This project follows
   is a trace of the gate's own dry-run, not a digest the broker approved. The
   walk refuses a bind mount used as the tree on every kernel with openat2
   (`RESOLVE_NO_XDEV` on the last component, plus `st_dev` and `MOUNT_ROOT`).
-- `xudo-session record <label>` and `void <label>`, the record helper an enrolled service's unit will run as root (`ExecStartPre=+`, `ExecStopPost=+`), in the new package `xudo-session-bin` (library logic in `xudod::unit_record`). A service harness has no scope xudo made: its cgroup is `xudo.slice/xudo-agent@<label>.service` and its record is `/run/xudo/sessions/svc-<label>`, which the cgroup attestor and the gate now accept beside `agent-<32 hex>`. The label in the unit name, the record and the registry entry must be the same, and a record with no deadline (`u64::MAX`) or a lifetime over 12 hours is accepted only under a `svc-<label>` name: an `agent-<32 hex>` scope record always expires within 12 hours of its creation, whatever its `way` says (a scope has no stop hook to void it). The helper refuses unless it is uid 0, its parent is pid 1, its own cgroup is exactly that unit under `xudo.slice` (root-owned, not group- or other-writable, populated), the registry has the label with `way = service`, and its account resolves in `/etc/passwd` to a non-zero uid; it also needs its user, pid, cgroup and mount namespaces to be pid 1's (the gate's check, reused); it replaces any old record by removing it and then publishing the new one (there is no record in between, so the unit is unattested and the gap fails closed), clears a stale `.tmp.svc-<label>` left by a crash first, and writes nothing it could not read back as attesting. `void` also needs parent pid 1, so H2c's `agent remove` must stop the unit and let its `ExecStopPost` void the record, not call the helper. A successful run no longer writes a blank stderr line. Tests `a_scope_name_with_the_service_way_and_no_deadline_is_refused`, `a_root_in_a_user_namespace_of_its_own_is_refused_by_both_verbs`, `a_host_with_no_proc_refuses_and_a_stale_temporary_record_is_cleared`. Nothing installs or runs it yet (packaging is a later step) and it grants no run: no caller skips the sudo password because of it.
+- `xudo-session record <label>` and `void <label>`, the record helper an enrolled service's unit will run as root (`ExecStartPre=+`, `ExecStopPost=+`), in the new crate `xudo-session-bin` (library logic in `xudod::unit_record`), which the `.deb` ships as `/usr/libexec/xudo/xudo-session`. A service harness has no scope xudo made: its cgroup is `xudo.slice/xudo-agent@<label>.service` and its record is `/run/xudo/sessions/svc-<label>`, which the cgroup attestor and the gate now accept beside `agent-<32 hex>`. The label in the unit name, the record and the registry entry must be the same, and a record with no deadline (`u64::MAX`) or a lifetime over 12 hours is accepted only under a `svc-<label>` name: an `agent-<32 hex>` scope record always expires within 12 hours of its creation, whatever its `way` says (a scope has no stop hook to void it). The helper refuses unless it is uid 0, its parent is pid 1, its own cgroup is exactly that unit under `xudo.slice` (root-owned, not group- or other-writable, populated), the registry has the label with `way = service`, and its account resolves in `/etc/passwd` to a non-zero uid; it also needs its user, pid, cgroup and mount namespaces to be pid 1's (the gate's check, reused); it replaces any old record by removing it and then publishing the new one (there is no record in between, so the unit is unattested and the gap fails closed), clears a stale `.tmp.svc-<label>` left by a crash first, and writes nothing it could not read back as attesting. `void` also needs parent pid 1, so H2c's `agent remove` must stop the unit and let its `ExecStopPost` void the record, not call the helper. A successful run no longer writes a blank stderr line. Tests `a_scope_name_with_the_service_way_and_no_deadline_is_refused`, `a_root_in_a_user_namespace_of_its_own_is_refused_by_both_verbs`, `a_host_with_no_proc_refuses_and_a_stale_temporary_record_is_cleared`. Nothing installs or runs it yet (packaging is a later step) and it grants no run: no caller skips the sudo password because of it.
 
 - Gate mode and the `-nopass` gate file, inert (G1a). The gate now reads which gate file it is from the executed inode: `/proc/self/exe` is compared by `(st_dev, st_ino)` with `/usr/libexec/xudo/xudo-gate-auth` and `xudo-gate-nopass`, each opened through the trust walk (the executed file is opened through the verified `/proc` handle, not by path); `-nopass` must have one name (`st_nlink == 1`) and must not be the same inode as `-auth`, while a second name for `-auth` alone is allowed because it adds no privilege and refusing it would let any local user close the human path; and `argv[0]` must agree with the file or the gate refuses at the invocation (`xudo_sys::GateFiles`; tests `the_mode_comes_from_the_executed_file_not_argv0`, `argv0_and_the_executed_file_disagreeing_is_refused`, `a_hardlinked_or_replaced_gate_file_is_refused`, in the library, in `xudo-gate-bin/tests/binary.rs` and in the root lane). The `.deb` therefore ships the gate as two files of its own, copies of one binary, `0755 root`, instead of one file; the `-nopass` file is named by no sudoers text, so `sudo` cannot reach it, and a direct run refuses everything (`direct_nopass_invocation_with_no_entry_does_nothing`). The spool entry is schema 5 with a required `via` (`auth` or `harness`; a schema 4 entry is refused as a schema, never read with a default). The `-auth` gate runs only an `auth` entry (`the_auth_gate_refuses_a_harness_entry`), and the `-nopass` gate refuses unless every one of these holds: a `harness` entry (`nopass_refuses_an_auth_entry`); a stored and a live class that are both an enrolled agent in the same scope (`nopass_refuses_a_human_entry_in_every_state`, `nopass_refuses_a_live_class_that_differs_from_the_stored_one`); the live label equal to the label the entry was minted for; and a decision that is a plain `Allow` naming a harness grant, so an `AllowWithConfirmation` is refused whatever the entry's `confirmed` says (`nopass_ignores_a_confirmed_flag`, `nopass_refuses_an_ask_human_rule`, `nopass_refuses_a_rule_without_this_harness`; the test `nopass_refuses_any_entry_that_is_not_a_live_granted_harness` covers all 432 cases of class, via, scope, label, verdict and grant). A harness entry that carries any part of a human approval is refused at validation. The broker still writes only `via = auth` and the engine still answers `AllowWithConfirmation` for a granted agent, so nothing can satisfy the `-nopass` requirements today (`nopass_stays_inert_while_the_engine_still_confirms_a_granted_harness`): **no caller skips the sudo password because of this change.** The deb lane row `sudo_n_on_the_nopass_file_asks_a_password_until_e8` proves a group member's `sudo -n` on the `-nopass` file is refused for want of a rule. The tests `every_action_nopass_can_run_auth_can_run_too`, `weakening_any_live_fact_never_adds_a_grant` and `nopass_refuses_a_registry_change_after_mint` need a broker that mints `harness` entries and belong to G1b. The live grant (the broker minting `harness`, the client's `sudo -n`, the sudoers line, the ledger and freeze markers) is a later step the owner has not approved.
 

@@ -12,7 +12,7 @@ path. A human-required request waits in `ido`; a denied command never runs.
 
 Download the `.deb`, `SHA256SUMS`, and `.cosign.bundle` from the [GitHub Releases](https://github.com/YaminT/xudo/releases) page.
 Verify the checksum and signature as described in [howiwork.md](howiwork.md),
-then install:
+then install (`<ver>` as the file names spell it, e.g. `0.1.0.beta.3`):
 
 ```sh
 sudo apt install ./xudo_<ver>_<arch>.deb
