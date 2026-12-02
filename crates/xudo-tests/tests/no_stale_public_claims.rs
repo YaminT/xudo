@@ -465,6 +465,36 @@ fn public_docs_say_a_fuse_mount_can_stall_the_reviewed_pack_read() {
 }
 
 #[test]
+fn security_md_says_a_killed_gate_can_stop_xudo_and_how_to_recover() {
+    // The residual after beta.3's signal hold: sudo turns a relayed SIGALRM
+    // into SIGKILL, which no process can hold, so a record can be cut. The
+    // docs must say it fails closed, that xudo does not repair the tail on its
+    // own (that would erase evidence of an edit), and how an operator keeps
+    // the evidence and recovers, without claiming the cut was reproduced.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let flat = flatten_claim(&fs::read_to_string(root.join("SECURITY.md")).unwrap());
+    for needle in [
+        "sigkill cannot be held",
+        "not reproduced",
+        "it fails closed.",
+        "refuses every xudo request, the human path included",
+        "xudo does not repair it by itself.",
+        "sudo mv /var/lib/xudo/audit.jsonl /var/lib/xudo/audit.jsonl.damaged-",
+        "--against-journal",
+        "purging the package deletes /var/lib/xudo",
+    ] {
+        assert!(flat.contains(needle), "SECURITY.md: {needle}");
+    }
+    for overclaim in [
+        "repairs the tail",
+        "truncates the tail",
+        "reproduced a torn",
+    ] {
+        assert!(!flat.contains(overclaim), "SECURITY.md: {overclaim}");
+    }
+}
+
+#[test]
 fn public_docs_say_a_same_uid_process_can_answer_a_watch_prompt() {
     // The watcher must only be in another session on another terminal: a
     // process of the requester's uid can openpty and setsid. The docs must

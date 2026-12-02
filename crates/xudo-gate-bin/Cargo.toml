@@ -64,5 +64,11 @@ required-features = ["root-tests"]
 name = "root_invocation_refusals"
 required-features = ["root-tests"]
 
+# Its own harness: the child it starts must have one thread, so a signal sent
+# to the process waits for the thread that blocks it. See the file's docs.
+[[test]]
+name = "exec_signals"
+harness = false
+
 [lints]
 workspace = true

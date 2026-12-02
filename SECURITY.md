@@ -111,6 +111,36 @@ with no human, it does not run. `xudo watch` Root-held `ask-human` entries are w
 - The system uses systemd and journald on Debian 13, Ubuntu 24.04, and Ubuntu
   26.04, amd64 and arm64. Other releases and distributions are not supported.
 
+- A caller can make xudo stop by having the gate killed while it writes an
+  audit record. The gate and the audit writer hold the catchable signals
+  `sudo` relays, so a relayed stop, `SIGTERM`, `SIGHUP` or `SIGINT` waits
+  until the record is written and the log's lock released. `SIGKILL` cannot
+  be held: a caller that sends `SIGALRM` to its own `sudo` gets `SIGHUP` and
+  `SIGTERM` sent to the gate and, about 2.5 seconds later, `SIGKILL`. The kill
+  releases the lock. If it lands inside a record's `write`, the log can end
+  in a partial record. That cut has been reasoned about from how the kernel
+  stops a write, not reproduced, and the window is narrow: one write of one
+  record, and passwordless refusals from an agent stop being appended past
+  60 a minute.
+  - **It fails closed.** Every later writer, the broker and the gate alike,
+    finds a last line it cannot continue from and refuses every xudo request,
+    the human path included, until an operator acts. Nothing is granted and
+    no record is skipped. The machine's own `sudo` is not affected.
+  - **xudo does not repair it by itself.** A partial last line looks the same
+    as an edited one, and cutting it back automatically would remove the
+    evidence of either.
+  - **To recover,** keep the damaged log and let a new chain start:
+    1. `sudo mv /var/lib/xudo/audit.jsonl /var/lib/xudo/audit.jsonl.damaged-$(date +%s)`.
+       A writer that was waiting checks the name again once it holds the
+       lock, so nothing is appended to the moved file.
+    2. `sudo xudo audit --log /var/lib/xudo/audit.jsonl.damaged-<time> --against-journal`
+       names the damaged line and compares the records before it with the
+       ones journald received.
+    3. Copy the damaged file to your incident records: purging the package
+       deletes `/var/lib/xudo`.
+
+    The next request starts a new chain at `/var/lib/xudo/audit.jsonl`.
+
 The broker and gate both fail closed on policy, registry, queue, or audit
 errors. That can make xudo unavailable until an operator fixes the host; it
 does not grant a fallback command.

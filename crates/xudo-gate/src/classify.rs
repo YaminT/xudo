@@ -83,6 +83,9 @@ mod tests {
         ) -> Result<xudo_sys::SignalSet, SysError> {
             self.0.signal_mask(how, set)
         }
+        fn default_sigpipe(&self) -> Result<(), SysError> {
+            self.0.default_sigpipe()
+        }
         fn peer_pidfd(&self, socket: BorrowedFd<'_>) -> Result<OwnedFd, SysError> {
             self.0.peer_pidfd(socket)
         }
@@ -261,6 +264,7 @@ mod tests {
         assert_eq!(syscalls.ptrace_scope().unwrap(), 1);
         let _ = syscalls.mark_cloexec_from(3);
         let _ = syscalls.signal_mask(xudo_sys::MaskHow::Block, 1);
+        assert!(syscalls.default_sigpipe().is_ok());
         let _ = syscalls.peer_pidfd(descriptor.as_fd());
         let _ = syscalls.peer_cred(descriptor.as_fd());
         let _ = syscalls.pidfd_info(descriptor.as_fd(), 0);

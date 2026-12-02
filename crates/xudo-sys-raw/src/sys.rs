@@ -1,11 +1,12 @@
 //! The only `unsafe` code in the workspace.
 //!
-//! Six system calls, each because rustix 1.1 cannot make it safely:
+//! Seven system calls, each because rustix 1.1 cannot make it safely:
 //!
 //! | Call | Why it is here |
 //! |---|---|
 //! | `close_range(first, ~0, CLOSE_RANGE_CLOEXEC)` | not wrapped by rustix |
 //! | `rt_sigprocmask` | rustix wraps it only as an `unsafe` runtime call, and neither std nor any other crate in the tree has a safe one |
+//! | `rt_sigaction(SIGPIPE, SIG_DFL)` | the same: rustix offers it only as an `unsafe` runtime call, std not at all, and stable rustc rejects `-Zon-broken-pipe` |
 //! | `getsockopt(SO_PEERPIDFD)` | not wrapped by rustix |
 //! | `getsockopt(SO_PEERCRED)` | rustix decodes pid 0 into a `NonZeroI32`: undefined behaviour |
 //! | `ioctl(PIDFD_GET_INFO)` | not wrapped by rustix |
@@ -15,14 +16,21 @@
 //! `rt_sigprocmask` came with the red-team finding that `sudo` relays a
 //! caller's `SIGTSTP` to the gate: a gate stopped while it holds the audit log's
 //! lock stops every other writer, so the gate and the audit writer hold the
-//! catchable signals, and the gate lets them go again just before `execveat`. Two more are
+//! catchable signals, and the gate lets them go again just before `execveat`.
+//! `rt_sigaction` came with the beta.3 review: Rust's runtime starts every
+//! program with `SIGPIPE` ignored, an ignored disposition survives `execve`,
+//! and so every program the gate ran started with it ignored too, where a
+//! program started by a shell finds it at its default. The gate puts it back
+//! to the default just before `execveat`. It is the only disposition the gate
+//! changes: any other the caller ignored (`nohup`, say) is the caller's to
+//! pass on, as `sudo` itself passes it on. Two more are
 //! foreseeable and deliberately not here yet: `fork`, if the gate is built to
 //! outlive the command it runs rather than to exec in place, and a per-
 //! descriptor `fcntl` fallback for kernels before 5.11, if the gate is to run
 //! there. Both are decided with the gate (M2b step 4); either one is a change to
 //! the budget below, reviewed as such.
 //!
-//! **Budget: 7 `unsafe` blocks.** One per call, plus one to take ownership of
+//! **Budget: 8 `unsafe` blocks.** One per call, plus one to take ownership of
 //! the descriptor `SO_PEERPIDFD` returns. Each block holds exactly one unsafe
 //! operation (`clippy::multiple_unsafe_ops_per_block`) and a `SAFETY` comment
 //! (`clippy::undocumented_unsafe_blocks`). There is no `unsafe fn` and no
@@ -150,6 +158,72 @@ pub fn signal_mask(how: MaskHow, set: SignalSet) -> Result<SignalSet, OsError> {
         )
     };
     check("rt_sigprocmask", rc).and(Ok(old))
+}
+
+/// The bytes handed to `rt_sigaction` as the new action: more than the
+/// kernel's `struct sigaction` on any 64-bit Linux xudo builds for, all zero.
+///
+/// The kernel's struct is not glibc's (`libc::sigaction` is glibc's, with a
+/// 128-byte mask, and must not be passed here). It is, in this order,
+/// `sa_handler`, `sa_flags`, then `sa_restorer` where the architecture has
+/// one, then the 8-byte `sa_mask`: 32 bytes on `x86_64`, and 32 bytes on
+/// `aarch64`, which declares `SA_RESTORER` for its 32-bit compat layer (24
+/// bytes if it ever did not). `rt_sigaction` copies exactly its own struct's
+/// size from this pointer, so a buffer of 32 bytes is never read past on
+/// either. All zero is the same action under every one of those layouts:
+/// handler `SIG_DFL` (0), no flags, no restorer, nothing added to the mask.
+/// No field has to be placed, so no layout has to be right.
+const DEFAULT_ACTION_WORDS: usize = 4;
+const _: () = assert!(size_of::<[u64; DEFAULT_ACTION_WORDS]>() == 32);
+const _: () = assert!(libc::SIGPIPE == 13);
+
+/// `rt_sigaction(SIGPIPE, {SIG_DFL}, NULL, 8)`: puts `SIGPIPE` back to its
+/// default action, process-wide, so the next `execve` hands the default on.
+///
+/// A `SIGPIPE` already pending stays pending, and is delivered with the
+/// default action once it is unblocked: the caller decides the order (see
+/// `xudo_sys::exec_granted`).
+///
+/// # Errors
+///
+/// The kernel's errno, of which none is expected with these arguments. On an
+/// architecture this file has not checked the kernel's layout for, the call is
+/// not made and the answer is `Unsupported`.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+pub fn default_sigpipe() -> Result<(), OsError> {
+    let action = [0_u64; DEFAULT_ACTION_WORDS];
+    // SAFETY: `action` is a live, initialised local of 32 bytes, at least the
+    // size of the kernel's `struct sigaction` on x86_64 and aarch64 (see
+    // `DEFAULT_ACTION_WORDS`), and the kernel only reads it. The old-action
+    // pointer is NULL, so the kernel writes nothing into this process's
+    // memory. The size argument is the kernel's 8-byte `sigset_t`, the only
+    // value it accepts. Setting SIG_DFL installs no handler, so no code of
+    // this process can be entered asynchronously as a result, and SIGPIPE is
+    // neither SIGKILL nor SIGSTOP, so the kernel accepts it.
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_rt_sigaction,
+            c_long::from(libc::SIGPIPE),
+            action.as_ptr(),
+            std::ptr::null_mut::<u64>(),
+            KERNEL_SIGSET_BYTES,
+        )
+    };
+    check("rt_sigaction(SIGPIPE, SIG_DFL)", rc)
+}
+
+/// Not made where the kernel's `struct sigaction` layout is unchecked: the
+/// gate refuses instead of starting a program with `SIGPIPE` ignored.
+///
+/// # Errors
+///
+/// Always `Unsupported`.
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+pub fn default_sigpipe() -> Result<(), OsError> {
+    Err(OsError {
+        operation: "rt_sigaction(SIGPIPE, SIG_DFL)",
+        error: io::Error::from(io::ErrorKind::Unsupported),
+    })
 }
 
 /// `getsockopt(socket, SOL_SOCKET, SO_PEERPIDFD)`.
@@ -363,6 +437,33 @@ mod tests {
         let restored = super::signal_mask(MaskHow::Set, before).unwrap();
         assert_eq!(restored & HELD_SIGNALS, HELD_SIGNALS);
         assert_eq!(blocked_in_proc(), before);
+    }
+
+    /// The `SigIgn:` line of this process's `status`: dispositions are the
+    /// process's, not the thread's.
+    fn ignored_in_proc() -> SignalSet {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        let line = status
+            .lines()
+            .find(|line| line.starts_with("SigIgn:"))
+            .unwrap();
+        SignalSet::from_str_radix(line.trim_start_matches("SigIgn:").trim(), 16).unwrap()
+    }
+
+    #[test]
+    fn sigpipe_goes_from_ignored_to_its_default_and_stays_there() {
+        // Rust's runtime ignores SIGPIPE before `main`, in a test binary as in
+        // the gate: that is the disposition every granted program inherited.
+        // The change is process-wide and this binary writes to no pipe, so it
+        // is made here rather than in a child. The all-zero action is read as
+        // SIG_DFL, with nothing else ignored or caught as a side effect.
+        let others = ignored_in_proc() & !bit(libc::SIGPIPE);
+        super::default_sigpipe().unwrap();
+        assert_eq!(ignored_in_proc() & bit(libc::SIGPIPE), 0);
+        assert_eq!(ignored_in_proc(), others);
+        // Idempotent: a second reset is not an error.
+        super::default_sigpipe().unwrap();
+        assert_eq!(ignored_in_proc(), others);
     }
 
     #[test]

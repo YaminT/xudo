@@ -189,8 +189,8 @@ All notable changes to xudo are documented here. This project follows
   hashes.
 - The gate holds every catchable signal `sudo` relays from its caller
   (`TSTP`, `TERM`, `HUP`, `INT`, `QUIT`, `USR1`, `USR2`, `ALRM`, `PIPE`, and
-  `TTIN`, `TTOU`, `XFSZ`) from its first step until just before `execveat`,
-  where it puts back the mask it was given. The audit writer holds them for as
+  `TTIN`, `TTOU`, `XFSZ`) from its first step until just before `execveat`.
+  The audit writer holds them for as
   long as it holds the log's lock. Before, a process of an agent's account
   could run `-nopass` with no entry, send a relayed `SIGTSTP` while the
   refusal's append held the log's global lock, and stop every other writer, so
@@ -205,6 +205,18 @@ All notable changes to xudo are documented here. This project follows
   `a_relayed_stop_cannot_land_while_the_log_is_locked`). Refusals of `-nopass`
   with no entry count in the rate ledger like every other, so past 60 a minute
   they are coalesced and no longer appended.
+- A program the gate runs starts with an empty signal mask and `SIGPIPE` at
+  its default action. Before, it started with the mask the caller handed
+  `sudo` (so a caller could start a root program with `SIGTERM` blocked) and
+  with `SIGPIPE` ignored, as the gate's Rust runtime leaves it, so a root
+  program kept running after its reader was gone. The gate empties the mask,
+  then resets `SIGPIPE`, then execs: in that order a `SIGPIPE` relayed while
+  it decided is dropped instead of killing it. A reset that fails runs
+  nothing. This adds one `unsafe` block (`rt_sigaction`, budget 7 to 8) in
+  `xudo-sys-raw`, for the reason `rt_sigprocmask` needed one
+  (`a_granted_program_starts_with_an_empty_mask_and_sigpipe_at_default` runs
+  the real gate as root; `tests/exec_signals.rs` runs both orders on a real
+  kernel).
 - `term-sanitize` (what `ido` shows a reviewer) now removes every character
   that renders as nothing or as blank space, by rule rather than a list of
   six: general categories `Cc`, `Cf`, `Co`, `Cn`, `Zl`, `Zp` and `Zs` (but

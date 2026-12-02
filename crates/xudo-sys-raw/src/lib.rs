@@ -1,4 +1,4 @@
-//! The six system calls `xudo` cannot make without `unsafe`, and the records
+//! The seven system calls `xudo` cannot make without `unsafe`, and the records
 //! the kernel writes for two of them.
 //!
 //! This is the only crate in the workspace whose lint table does not forbid

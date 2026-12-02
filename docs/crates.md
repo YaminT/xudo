@@ -14,7 +14,7 @@ fails the build when this table and the manifest disagree.
 | `xudo-config` | Layered configuration. Pure; handed values, reads nothing itself. |
 | `xudo-audit` | Tamper-evident audit records. Pure; the file and journald mirror are `xudo-sys`. |
 | `xudo-sys` | Syscalls behind a trait, with an in-memory fake. |
-| `xudo-sys-raw` | The five unsafe syscalls, allowed only in its `sys` module. |
+| `xudo-sys-raw` | The seven system calls that cannot be made safely, in eight `unsafe` blocks under a published budget, allowed only in its `sys` module. |
 | `xudo` | Unprivileged front-end library. Holds no secret and makes no decision. |
 | `xudo-bin` | The `xudo` executable. Excluded from coverage; tested as a process. |
 | `xudo-wire` | Wire protocol between `xudo` and `xudod`. Pure data. |

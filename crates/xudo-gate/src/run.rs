@@ -817,8 +817,10 @@ fn proceed(
     // caller stops while it holds the audit log's lock (or a ledger's) stops
     // every other writer, humans' requests included, until it is continued;
     // a `SIGTERM` between the pages of a record tears the log. Held, they
-    // wait until just before `execveat`, or die with the gate.
-    let inherited = stage(
+    // wait until just before `execveat`, or die with the gate. The mask the
+    // gate was handed is not kept: it is the caller's, and the program
+    // starts with an empty one (`xudo_sys::exec_granted`).
+    stage(
         Stage::CallerState,
         host.syscalls()
             .signal_mask(xudo_sys::MaskHow::Block, xudo_sys::HELD_SIGNALS),
@@ -1009,7 +1011,7 @@ fn proceed(
         authorized.approval().clone(),
     ));
 
-    Err(execute(host, &authorized, &program, inherited))
+    Err(execute(host, &authorized, &program))
 }
 
 /// Re-decides a remove-path, consumes the spool entry, walks, then writes the
@@ -1338,31 +1340,21 @@ fn c_string(bytes: &[u8]) -> Result<CString, Refusal> {
 /// Executes the authorized program, and returns only if it could not.
 ///
 /// The signals held since the start are let go here, the decision and its
-/// record made, so the program starts with the mask the gate was given. One
-/// that arrived meanwhile is delivered now: a stop stops the gate, which
+/// record made, and the program starts with an empty mask and `SIGPIPE` at
+/// its default, not with the caller's mask or the gate's ignored `SIGPIPE`.
+/// One that arrived meanwhile is delivered now: a stop stops the gate, which
 /// holds no lock any more, and a `SIGTERM` ends it before the program starts.
-fn execute(
-    host: &dyn GateHost,
-    authorized: &Authorized<Approved>,
-    program: &Program,
-    inherited: xudo_sys::SignalSet,
-) -> Refusal {
+/// The order, and why, is [`xudo_sys::exec_granted`]'s.
+fn execute(host: &dyn GateHost, authorized: &Authorized<Approved>, program: &Program) -> Refusal {
     let vector = match exec_vector(authorized.approval()) {
         Ok(vector) => vector,
         Err(refusal) => return refusal,
     };
     let argv: Vec<&CStr> = vector.argv.iter().map(CString::as_c_str).collect();
     let envp: Vec<&CStr> = vector.envp.iter().map(CString::as_c_str).collect();
-    let syscalls = host.syscalls();
-    if let Err(error) = syscalls.signal_mask(xudo_sys::MaskHow::Set, inherited) {
-        return Refusal::Failed {
-            stage: Stage::Exec,
-            reason: error.to_string(),
-        };
-    }
-    let error = syscalls.exec_fd(program.fd(), &argv, &envp);
-    // Still this process: hold them again while the refusal is recorded.
-    let _ = syscalls.signal_mask(xudo_sys::MaskHow::Block, xudo_sys::HELD_SIGNALS);
+    // Returns only if nothing ran, with the signals held again for the
+    // refusal's record.
+    let error = xudo_sys::exec_granted(host.syscalls(), program.fd(), &argv, &envp);
     Refusal::Failed {
         stage: Stage::Exec,
         reason: error.to_string(),
@@ -3910,7 +3902,7 @@ all = [{ any-arg = ["restart"] }]
         let program = FakePrograms::serving(path, owner)
             .open(Path::new("/usr/bin/tool"))
             .unwrap();
-        let refusal = execute(&host, &authorized, &program, 0);
+        let refusal = execute(&host, &authorized, &program);
         assert_eq!(refusal.code(), "gate_failed_exec");
         assert_eq!(exec_calls(&host), 0);
         // Refused before the mask was touched: the signals stay held.
@@ -3924,6 +3916,7 @@ all = [{ any-arg = ["restart"] }]
             .iter()
             .filter_map(|call| match call {
                 xudo_sys::FakeCall::SignalMask(how, set) => Some(format!("{how:?} {set:#x}")),
+                xudo_sys::FakeCall::DefaultSigpipe => Some("sigpipe".to_owned()),
                 xudo_sys::FakeCall::Exec { .. } => Some("exec".to_owned()),
                 _ => None,
             })
@@ -3936,10 +3929,13 @@ all = [{ any-arg = ["restart"] }]
         // Timed to land while the gate holds the audit log's lock, a stop
         // would hold every other writer behind it, humans included. The gate
         // holds every relayed signal before anything else and lets it go only
-        // just before `execveat`, giving the program the mask it was handed.
+        // just before `execveat`. The program starts with an empty mask, not
+        // the one the caller handed (here SIGTERM blocked, which a root
+        // program must not inherit from its caller), and with SIGPIPE at its
+        // default, reset after the mask so a pending SIGPIPE is dropped.
         let spool = Rc::new(holding(&[(NONCE_A, ours())]));
         let mut host = FakeHost::new(&spool);
-        let handed = 1 << 29;
+        let handed = (1 << 29) | (1 << (15 - 1));
         host.syscalls
             .signal_mask(xudo_sys::MaskHow::Set, handed)
             .unwrap();
@@ -3963,15 +3959,17 @@ all = [{ any-arg = ["restart"] }]
             [
                 format!("Set {handed:#x}"),
                 held.clone(),
-                format!("Set {handed:#x}"),
+                "Set 0x0".to_owned(),
+                "sigpipe".to_owned(),
                 "exec".to_owned(),
                 held,
             ]
         );
         // The record of the run was written before the signals were let go.
         assert_eq!(host.audit.records().len(), 2);
-        // A failed exec holds them again for the refusal's record.
-        assert_eq!(host.syscalls.blocked(), handed | xudo_sys::HELD_SIGNALS);
+        // A failed exec holds them again for the refusal's record, and does
+        // not put the caller's mask back.
+        assert_eq!(host.syscalls.blocked(), xudo_sys::HELD_SIGNALS);
     }
 
     #[test]
@@ -4028,6 +4026,38 @@ all = [{ any-arg = ["restart"] }]
         );
         assert_eq!(exec_calls(&host), 0);
         assert_eq!(host.syscalls.blocked(), xudo_sys::HELD_SIGNALS);
+    }
+
+    #[test]
+    fn a_gate_that_cannot_reset_sigpipe_runs_nothing_and_records_with_signals_held() {
+        // Fail closed: a program the gate cannot start with SIGPIPE at its
+        // default does not start. The refusal is recorded after the held
+        // signals are blocked again, as for a failed exec.
+        let spool = Rc::new(holding(&[(NONCE_A, ours())]));
+        let mut host = FakeHost::new(&spool);
+        host.syscalls = FakeSyscalls::new()
+            .with_cloexec(Ok(()))
+            .with_sigpipe(Err(xudo_sys::SysError::unsupported("fake: no sigaction")));
+        let exit = run(&mut host, &auth());
+        assert!(
+            exit.message.contains("gate_failed_exec"),
+            "{}",
+            exit.message
+        );
+        assert_eq!(exec_calls(&host), 0);
+        let held = format!("Block {:#x}", xudo_sys::HELD_SIGNALS);
+        assert_eq!(
+            mask_story(&host),
+            [
+                held.clone(),
+                "Set 0x0".to_owned(),
+                "sigpipe".to_owned(),
+                held
+            ]
+        );
+        assert_eq!(host.syscalls.blocked(), xudo_sys::HELD_SIGNALS);
+        // The authorization and the refusal both reached the trail.
+        assert_eq!(host.audit.records().len(), 2);
     }
 
     const REMOVE_RULE: &str = r#"

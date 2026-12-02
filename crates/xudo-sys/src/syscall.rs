@@ -1,8 +1,8 @@
-//! The six system calls that need `unsafe`, behind a trait with a fake.
+//! The seven system calls that need `unsafe`, behind a trait with a fake.
 //!
-//! rustix wraps almost every call the broker and the gate make, safely. Six it
-//! does not: `close_range`, `rt_sigprocmask` (which rustix offers only as
-//! `unsafe`), `getsockopt(SO_PEERPIDFD)`, `getsockopt(SO_PEERCRED)`
+//! rustix wraps almost every call the broker and the gate make, safely. Seven
+//! it does not: `close_range`, `rt_sigprocmask` and `rt_sigaction` (which
+//! rustix offers only as `unsafe`), `getsockopt(SO_PEERPIDFD)`, `getsockopt(SO_PEERCRED)`
 //! (which rustix wraps, but decodes with a pid that cannot be zero, so a peer
 //! the kernel reports as pid 0 is undefined behaviour), `ioctl(PIDFD_GET_INFO)`,
 //! and `execveat` (which rustix offers only as `unsafe`). Those live in the
@@ -12,11 +12,11 @@
 //! The trait is the seam. [`HostSyscalls`] is the real thing on Linux and
 //! answers [`SysError::Unsupported`] everywhere else, so a macOS developer
 //! cannot exercise a privileged path by accident. [`FakeSyscalls`] scripts the
-//! answer to each of the six calls and records every call, so the broker and
+//! answer to each of the seven calls and records every call, so the broker and
 //! the gate can be tested on any platform, including the answers a real kernel
 //! will not produce on demand.
 //!
-//! It covers these six calls and nothing more. The lower rungs of the
+//! It covers these seven calls and nothing more. The lower rungs of the
 //! attestation ladder also need `pidfd_open` and a liveness check on a pidfd,
 //! both safe in rustix; they get a seam of their own with the broker that uses
 //! them (M2b step 2), and this trait stays the list of calls that need
@@ -88,6 +88,23 @@ pub trait Syscalls {
     ///
     /// [`SysError::Os`] with the kernel's errno, of which none is expected.
     fn signal_mask(&self, how: MaskHow, set: SignalSet) -> Result<SignalSet, SysError>;
+
+    /// Puts `SIGPIPE` back to its default action, for the whole process.
+    ///
+    /// `rt_sigaction(SIGPIPE, SIG_DFL)`. Rust's runtime ignores `SIGPIPE` before
+    /// `main`, and an ignored disposition survives `execve`: without this, every
+    /// program the gate runs starts with it ignored, and a root program that
+    /// does not check its writes keeps running after its reader is gone. A
+    /// `SIGPIPE` already pending is not dropped; it is delivered, with the
+    /// default action, when it is next unblocked. See [`exec_granted`] for the
+    /// order that makes that harmless.
+    ///
+    /// # Errors
+    ///
+    /// [`SysError::Os`] with the kernel's errno, of which none is expected, or
+    /// `Unsupported` where the kernel's `struct sigaction` layout is unchecked
+    /// (any architecture but `x86_64` and `aarch64`, and any OS but Linux).
+    fn default_sigpipe(&self) -> Result<(), SysError>;
 
     /// The pidfd of the process at the other end of a Unix socket.
     ///
@@ -288,6 +305,52 @@ impl Drop for HeldSignals<'_> {
     }
 }
 
+/// Executes `program` as the granted command, with the signal state a
+/// program started by a shell would have, and returns only if it could not.
+///
+/// The steps, in this order, with nothing held between them (the gate has
+/// released the audit log's lock and never takes the spool's):
+///
+/// 1. **The empty mask.** Not the mask the gate was handed: that is the
+///    caller's, and the program runs as root. A caller that blocks `SIGTERM`
+///    or `SIGCHLD` before `sudo` would otherwise choose what a root program
+///    can be told. Every signal held since the gate's first step is delivered
+///    here: a stop stops a gate that holds no lock, and a `SIGTERM` ends it
+///    before the program starts. A `SIGPIPE` pending meanwhile is delivered
+///    while the gate still ignores it, and so is dropped.
+/// 2. **`SIGPIPE` to its default.** After the mask, on purpose. `sudo`
+///    relays a `SIGPIPE` from the caller's side, and one that arrived while
+///    the gate decided is pending, blocked. Reset first, and it would kill
+///    the gate the moment the mask cleared, after the run was recorded as
+///    authorized and before the program started: fail-closed, but a run
+///    ended by a signal meant for nobody in particular. Reset second, it is
+///    dropped, and the program meets a closed pipe itself if it writes to
+///    one. Only a `SIGPIPE` sent in the instructions between the reset and
+///    `execveat` still ends the gate, exactly as a `SIGTERM` there does. Both
+///    orders are run against a real kernel by
+///    `xudo-gate-bin/tests/exec_signals.rs`.
+/// 3. **`execveat`.**
+///
+/// Any failure refuses: a mask that will not clear or a `SIGPIPE` that will
+/// not reset runs nothing. Whatever failed, the held signals are blocked again
+/// before this returns, so the refusal is recorded with them held.
+pub fn exec_granted(
+    syscalls: &dyn Syscalls,
+    program: BorrowedFd<'_>,
+    argv: &[&CStr],
+    envp: &[&CStr],
+) -> SysError {
+    let error = match syscalls
+        .signal_mask(MaskHow::Set, 0)
+        .and_then(|_| syscalls.default_sigpipe())
+    {
+        Ok(()) => syscalls.exec_fd(program, argv, envp),
+        Err(error) => error,
+    };
+    let _ = syscalls.signal_mask(MaskHow::Block, HELD_SIGNALS);
+    error
+}
+
 /// The running kernel.
 ///
 /// On Linux every call goes to the kernel. On any other platform every call
@@ -311,6 +374,10 @@ impl Syscalls for HostSyscalls {
 
     fn signal_mask(&self, how: MaskHow, set: SignalSet) -> Result<SignalSet, SysError> {
         xudo_sys_raw::sys::signal_mask(how, set).map_err(SysError::from)
+    }
+
+    fn default_sigpipe(&self) -> Result<(), SysError> {
+        xudo_sys_raw::sys::default_sigpipe().map_err(SysError::from)
     }
 
     fn peer_pidfd(&self, socket: BorrowedFd<'_>) -> Result<OwnedFd, SysError> {
@@ -412,6 +479,12 @@ impl Syscalls for HostSyscalls {
         ))
     }
 
+    fn default_sigpipe(&self) -> Result<(), SysError> {
+        Err(SysError::unsupported(
+            "rt_sigaction on a non-Linux platform",
+        ))
+    }
+
     fn peer_pidfd(&self, _socket: BorrowedFd<'_>) -> Result<OwnedFd, SysError> {
         Err(SysError::unsupported(
             "SO_PEERPIDFD on a non-Linux platform",
@@ -444,6 +517,8 @@ pub enum FakeCall {
     MarkCloexecFrom(u32),
     /// [`Syscalls::signal_mask`] with this change and set.
     SignalMask(MaskHow, SignalSet),
+    /// [`Syscalls::default_sigpipe`].
+    DefaultSigpipe,
     /// [`Syscalls::peer_pidfd`].
     PeerPidfd,
     /// [`Syscalls::peer_cred`].
@@ -477,6 +552,7 @@ pub struct FakeSyscalls {
     cloexec: Result<(), SysError>,
     blocked: RefCell<SignalSet>,
     mask_error: Option<(MaskHow, SysError)>,
+    sigpipe: Result<(), SysError>,
     boot_id: Result<String, SysError>,
     ptrace_scope: Result<u8, SysError>,
     peer: RefCell<Option<Result<OwnedFd, SysError>>>,
@@ -501,6 +577,7 @@ impl FakeSyscalls {
             calls: RefCell::new(Vec::new()),
             blocked: RefCell::new(0),
             mask_error: None,
+            sigpipe: Ok(()),
             boot_id: Err(SysError::unsupported("fake: no boot id scripted")),
             // A host as Ubuntu ships it: a process cannot attach to another
             // that is not its descendant.
@@ -551,6 +628,14 @@ impl FakeSyscalls {
     #[must_use]
     pub fn with_mask_error(mut self, how: MaskHow, error: SysError) -> Self {
         self.mask_error = Some((how, error));
+        self
+    }
+
+    /// Scripts every [`Syscalls::default_sigpipe`] answer. Unscripted, it
+    /// succeeds, as the real call does on every kernel xudo runs on.
+    #[must_use]
+    pub fn with_sigpipe(mut self, answer: Result<(), SysError>) -> Self {
+        self.sigpipe = answer;
         self
     }
 
@@ -652,6 +737,11 @@ impl Syscalls for FakeSyscalls {
             MaskHow::Set => set,
         };
         Ok(before)
+    }
+
+    fn default_sigpipe(&self) -> Result<(), SysError> {
+        self.record(FakeCall::DefaultSigpipe);
+        self.sigpipe.clone()
     }
 
     fn peer_pidfd(&self, _socket: BorrowedFd<'_>) -> Result<OwnedFd, SysError> {
@@ -867,6 +957,139 @@ mod tests {
         assert!(format!("{:?}", HeldSignals::hold(&fake)).contains("HeldSignals"));
     }
 
+    /// The signal calls a fake received, in order, and where the exec fell.
+    fn signal_story(fake: &FakeSyscalls) -> Vec<String> {
+        fake.calls()
+            .iter()
+            .filter_map(|call| match call {
+                FakeCall::SignalMask(how, set) => Some(format!("{how:?} {set:#x}")),
+                FakeCall::DefaultSigpipe => Some("sigpipe".to_owned()),
+                FakeCall::Exec { .. } => Some("exec".to_owned()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A program for [`exec_granted`] to be handed: the fake never runs it.
+    fn some_program() -> std::fs::File {
+        std::fs::File::open(".").unwrap()
+    }
+
+    #[test]
+    fn a_granted_program_gets_an_empty_mask_then_sigpipe_then_exec() {
+        // Attack: the caller blocks SIGTERM (or anything) before `sudo`, which
+        // hands that mask to the gate; given back, it would choose what a root
+        // program can be told. The gate empties the mask, not restores it.
+        let fake = FakeSyscalls::new().with_cloexec(Ok(()));
+        let handed = (1 << (15 - 1)) | (1 << (17 - 1));
+        fake.signal_mask(MaskHow::Set, handed).unwrap();
+        fake.signal_mask(MaskHow::Block, HELD_SIGNALS).unwrap();
+        // The gate's next step, which is no signal call and leaves the story
+        // as it was.
+        fake.mark_cloexec_from(3).unwrap();
+        let program = some_program();
+        let error = exec_granted(&fake, program.as_fd(), &[c"/usr/bin/id"], &[c"A=b"]);
+        assert!(error.to_string().contains("exec recorded"), "{error}");
+        let held = format!("Block {HELD_SIGNALS:#x}");
+        assert_eq!(
+            signal_story(&fake),
+            [
+                format!("Set {handed:#x}"),
+                held.clone(),
+                "Set 0x0".to_owned(),
+                "sigpipe".to_owned(),
+                "exec".to_owned(),
+                held,
+            ]
+        );
+        // The exec failed, so the held set is back, and the caller's extra
+        // bits are not: they were the caller's, never the gate's to restore.
+        assert_eq!(fake.blocked(), HELD_SIGNALS);
+    }
+
+    #[test]
+    fn a_sigpipe_that_will_not_reset_runs_nothing_and_holds_again() {
+        let fake =
+            FakeSyscalls::new().with_sigpipe(Err(SysError::unsupported("fake: no sigaction")));
+        fake.signal_mask(MaskHow::Block, HELD_SIGNALS).unwrap();
+        let program = some_program();
+        let error = exec_granted(&fake, program.as_fd(), &[c"/usr/bin/id"], &[]);
+        assert!(error.to_string().contains("no sigaction"), "{error}");
+        assert!(
+            !fake
+                .calls()
+                .iter()
+                .any(|call| matches!(call, FakeCall::Exec { .. })),
+            "a program ran with SIGPIPE still ignored"
+        );
+        assert_eq!(fake.blocked(), HELD_SIGNALS);
+        assert_eq!(
+            signal_story(&fake).last().map(String::as_str),
+            Some(format!("Block {HELD_SIGNALS:#x}").as_str())
+        );
+    }
+
+    #[test]
+    fn a_mask_that_will_not_clear_runs_nothing_and_resets_nothing() {
+        let fake = FakeSyscalls::new()
+            .with_mask_error(MaskHow::Set, SysError::unsupported("fake: no unmask"));
+        fake.signal_mask(MaskHow::Block, HELD_SIGNALS).unwrap();
+        let program = some_program();
+        let error = exec_granted(&fake, program.as_fd(), &[c"/usr/bin/id"], &[]);
+        assert!(error.to_string().contains("no unmask"), "{error}");
+        let held = format!("Block {HELD_SIGNALS:#x}");
+        assert_eq!(
+            signal_story(&fake),
+            [held.clone(), "Set 0x0".to_owned(), held]
+        );
+        assert_eq!(fake.blocked(), HELD_SIGNALS);
+    }
+
+    #[test]
+    fn an_unscripted_fake_resets_sigpipe_and_a_scripted_one_refuses() {
+        let fake = FakeSyscalls::new();
+        assert_eq!(fake.default_sigpipe(), Ok(()));
+        assert_eq!(fake.calls(), [FakeCall::DefaultSigpipe]);
+        let failing = FakeSyscalls::new().with_sigpipe(Err(SysError::unsupported("fake: no")));
+        assert!(failing.default_sigpipe().is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[allow(clippy::disallowed_methods)]
+    fn the_host_resets_sigpipe_to_its_default_in_a_child() {
+        // The disposition is the process's, and this test binary writes to
+        // pipes (to children's standard input): a SIGPIPE at its default would
+        // end the suite instead of failing one write. So the reset is made in
+        // a fresh child of this binary, which reports back by its status.
+        const CHILD_MARKER: &str = "XUDO_SIGPIPE_TEST_CHILD";
+        fn sigpipe_ignored() -> bool {
+            let status = std::fs::read_to_string("/proc/self/status").unwrap();
+            let line = status
+                .lines()
+                .find(|line| line.starts_with("SigIgn:"))
+                .unwrap();
+            let set = u64::from_str_radix(line.trim_start_matches("SigIgn:").trim(), 16).unwrap();
+            set & (1 << (13 - 1)) != 0
+        }
+        if std::env::var_os(CHILD_MARKER).is_some() {
+            // Rust's runtime ignored it before `main`, as in the gate.
+            assert!(sigpipe_ignored());
+            HostSyscalls.default_sigpipe().unwrap();
+            assert!(!sigpipe_ignored());
+            return;
+        }
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "syscall::tests::the_host_resets_sigpipe_to_its_default_in_a_child",
+            ])
+            .env(CHILD_MARKER, "1")
+            .status()
+            .unwrap();
+        assert!(status.success(), "sigpipe child failed: {status}");
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn the_host_blocks_and_restores_this_threads_signals() {
@@ -1048,6 +1271,7 @@ mod tests {
             host.ptrace_scope().unwrap_err(),
             host.mark_cloexec_from(3).unwrap_err(),
             host.signal_mask(MaskHow::Block, HELD_SIGNALS).unwrap_err(),
+            host.default_sigpipe().unwrap_err(),
             host.peer_pidfd(a.as_fd()).unwrap_err(),
             host.peer_cred(a.as_fd()).unwrap_err(),
             host.pidfd_info(a.as_fd(), PidfdInfo::ATTESTATION_MASK)
