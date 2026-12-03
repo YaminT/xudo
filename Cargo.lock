@@ -859,7 +859,6 @@ name = "xudo-gate-bin"
 version = "0.1.0-beta.3"
 dependencies = [
  "assert_cmd",
- "predicates",
  "rustix",
  "xudo-audit",
  "xudo-backend",

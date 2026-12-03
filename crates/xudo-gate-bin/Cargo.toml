@@ -24,7 +24,6 @@ xudo-gate = { path = "../xudo-gate", version = "0.1.0-beta.1" }
 # The root-lane guard every `tests/root_*.rs` begins with.
 xudo-tests = { path = "../xudo-tests", version = "0.1.0-beta.1" }
 assert_cmd.workspace = true
-predicates.workspace = true
 # `tests/root_probe.rs` installs the real snippet and writes a spool entry by
 # hand, with the same code the product uses for both.
 xudo-backend = { path = "../xudo-backend", version = "0.1.0-beta.1" }
