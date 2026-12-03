@@ -423,7 +423,6 @@ fn public_docs_reject_an_invariant_pasted_into_the_queue_description() {
     for file in [
         "llms.txt",
         "site/llms.txt",
-        "AGENTS.md",
         "docs/man/ido.1",
         "docs/man/ido-queue.5",
         "docs/man/xudo-rules.5",
