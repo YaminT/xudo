@@ -344,23 +344,15 @@ mod tests {
     use crate::entry::QUEUE_SCHEMA_VERSION;
 
     /// A fresh directory under the workspace target dir — never `/tmp`.
-    fn scratch(name: &str) -> PathBuf {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("target")
-            .join("test-tmp")
-            .join(format!("ido-store-{name}"));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    fn scratch(name: &str) -> crate::test_dir::TestDir {
+        crate::test_dir::TestDir::new(&format!("ido-store-{name}"))
     }
 
     fn my_uid(dir: &Path) -> u32 {
         std::fs::metadata(dir).unwrap().uid()
     }
 
-    fn open(name: &str) -> (PathBuf, Store) {
+    fn open(name: &str) -> (crate::test_dir::TestDir, Store) {
         let dir = scratch(name);
         let uid = my_uid(&dir);
         let store = Store::open(&dir.join("state"), &dir.join("run"), uid).unwrap();
@@ -411,7 +403,7 @@ mod tests {
         assert_eq!(err.exit_code(), 2);
 
         // The same check runs on the queue file's own descriptor.
-        let (_, store) = open("other-user-file");
+        let (_dir, store) = open("other-user-file");
         store.append(&entry(1)).unwrap();
         let foreign = Store {
             uid: not_me,
@@ -438,7 +430,7 @@ mod tests {
             "{err}"
         );
 
-        let (_, store) = open("world-writable-file");
+        let (_dir, store) = open("world-writable-file");
         store.append(&entry(1)).unwrap();
         std::fs::set_permissions(store.queue_path(), std::fs::Permissions::from_mode(0o666))
             .unwrap();
@@ -448,7 +440,7 @@ mod tests {
 
     #[test]
     fn an_unparsable_line_refuses_the_whole_queue() {
-        let (_, store) = open("unparsable");
+        let (_dir, store) = open("unparsable");
         store.append(&entry(1)).unwrap();
         let mut text = std::fs::read_to_string(store.queue_path()).unwrap();
         text.push_str("\n{\"not\":\"an entry\"}\n");
@@ -464,7 +456,7 @@ mod tests {
 
     #[test]
     fn a_newer_schema_or_a_v1_line_with_the_marker_refuses_the_queue() {
-        let (_, store) = open("schema-refusals");
+        let (_dir, store) = open("schema-refusals");
         let lines = [
             r#"{"schema_version":3,"id":1,"argv":["x"],"queued_at":0}"#,
             r#"{"schema_version":1,"id":1,"argv":["x"],"queued_at":0,"via_xudo":true}"#,
@@ -483,7 +475,7 @@ mod tests {
 
     #[test]
     fn the_lock_is_exclusive_released_on_drop_and_waited_for_briefly() {
-        let (_, store) = open("lock");
+        let (_dir, store) = open("lock");
         let held = store.lock().unwrap();
         let err = store.lock().unwrap_err();
         assert!(err.to_string().contains("another ido process"), "{err}");
@@ -512,7 +504,7 @@ mod tests {
 
         // A directory where the queue should be: open succeeds, read fails;
         // append and replace both fail too.
-        let (_, store) = open("io-queue-dir");
+        let (_dir, store) = open("io-queue-dir");
         std::fs::create_dir_all(store.queue_path()).unwrap();
         assert!(store.load().unwrap_err().to_string().starts_with("read"));
         assert!(
@@ -535,7 +527,7 @@ mod tests {
         assert!(!tmp.exists(), "the candidate is cleaned up");
 
         // A blocked temporary path fails the replace before anything moves.
-        let (_, store) = open("io-tmp");
+        let (_dir, store) = open("io-tmp");
         let tmp = store
             .queue_path()
             .with_extension(format!("tmp.{}", std::process::id()));
@@ -567,7 +559,7 @@ mod tests {
                 .starts_with("open")
         );
         // The run log, likewise.
-        let (_, store) = open("io-log");
+        let (_dir, store) = open("io-log");
         std::fs::create_dir_all(store.log_path()).unwrap();
         assert!(store.read_log().is_err());
         assert!(
@@ -585,7 +577,7 @@ mod tests {
 
     #[test]
     fn a_log_that_does_not_parse_is_unreadable() {
-        let (_, store) = open("log-garbage");
+        let (_dir, store) = open("log-garbage");
         assert!(
             store.read_log().unwrap().is_empty(),
             "a missing log is empty"

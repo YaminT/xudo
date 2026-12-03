@@ -24,7 +24,6 @@ use xudo_backend::plan::AGENT_PATH_SUDO_ONLY;
 use xudo_backend::snippet::{PTRACE_DROP_IN, PTRACE_DROP_IN_PATH, SUDOERS_PATH, names_agent_path};
 use xudo_backend::{Backend, BackendKind, InstallPlan};
 use xudo_policy::ExitCode;
-use xudo_policy::harness::HarnessWay;
 
 use crate::rules::{LoadError, LoadedRules};
 
@@ -34,11 +33,9 @@ pub(crate) const PTRACE_SCOPE: &str = "/proc/sys/kernel/yama/ptrace_scope";
 /// What `--agent-path` needs from the harness registry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Registry {
-    /// Every service-way harness's account, the only accounts `enrol` adds to
-    /// the agent group, or why the registry could not be read. A user a
-    /// session harness names is not one: a session harness keeps the
-    /// password path, and that user in the group would only be a human with
-    /// a password in reach of the passwordless helper.
+    /// Every registered harness's account, the only accounts `enrol` adds to
+    /// the agent group, or why the registry could not be read (a
+    /// `way = "session"` file is such a reason).
     pub(crate) accounts: Result<Vec<String>, String>,
 }
 
@@ -51,8 +48,7 @@ pub(crate) fn registry(loaded: Result<&LoadedRules, &LoadError>) -> Registry {
             None => Ok(rules
                 .harnesses()
                 .entries()
-                .filter(|entry| entry.way == HarnessWay::Service)
-                .filter_map(|entry| entry.account.clone())
+                .map(|entry| entry.account.clone())
                 .collect()),
         },
     };
@@ -602,22 +598,36 @@ mod tests {
         assert!(err.is_empty());
     }
 
-    /// A rules directory beside a `harnesses.d` holding `entries`.
-    fn registry_dir(name: &str, entries: &[(&str, &str)]) -> PathBuf {
-        let parent = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/test-tmp")
-            .join(format!("agent-path-{name}"));
-        let _ = std::fs::remove_dir_all(&parent);
+    /// A rules directory beside a `harnesses.d` holding `entries`, both
+    /// removed when this is dropped.
+    struct RegistryDir {
+        rules: PathBuf,
+        _parent: crate::test_dir::TestDir,
+    }
+
+    impl std::ops::Deref for RegistryDir {
+        type Target = Path;
+
+        fn deref(&self) -> &Path {
+            &self.rules
+        }
+    }
+
+    fn registry_dir(name: &str, entries: &[(&str, &str)]) -> RegistryDir {
+        let parent = crate::test_dir::TestDir::new(&format!("agent-path-{name}"));
         std::fs::create_dir_all(parent.join("rules.d")).unwrap();
         std::fs::create_dir_all(parent.join("harnesses.d")).unwrap();
         for (file, text) in entries {
             std::fs::write(parent.join("harnesses.d").join(file), text).unwrap();
         }
-        parent.join("rules.d")
+        RegistryDir {
+            rules: parent.join("rules.d"),
+            _parent: parent,
+        }
     }
 
     #[test]
-    fn only_a_service_way_account_belongs_in_the_agent_group() {
+    fn a_session_way_registry_file_leaves_no_account_in_the_agent_group() {
         let service = "label = \"codex\"\nway = \"service\"\naccount = \"agent\"\nreviewers = [\"alice\"]\nmax-sessions = 1\n";
         let session = "label = \"dev\"\nway = \"session\"\nusers = [\"carol\"]\nreviewers = [\"bob\"]\nmax-sessions = 1\n";
         let both = LoadedRules::from_dir(&registry_dir(
@@ -626,7 +636,10 @@ mod tests {
         ));
         assert_eq!(
             registry(both.as_ref()).accounts,
-            Ok(vec!["agent".to_owned()])
+            Err(
+                "harness file dev.toml: the session way is not supported: run the harness as a separate service account (xudo agent enrol)"
+                    .to_owned()
+            )
         );
         let faulty = LoadedRules::from_dir(&registry_dir("fault", &[("x.toml", "wat = 1\n")]));
         assert!(registry(faulty.as_ref()).accounts.is_err());
@@ -743,10 +756,11 @@ mod tests {
     }
 
     #[test]
-    fn a_session_user_added_to_the_agent_group_by_hand_stops_the_install() {
-        // carol may start a session of a session harness. In xudo-agent she
-        // would reach the passwordless helper with no password; enrol never
-        // puts her there, so the install refuses and names her.
+    fn a_session_way_registry_file_stops_the_install() {
+        // Attack: root's registry holds a `way = "session"` entry naming
+        // carol, and carol was added to xudo-agent by hand. The registry does
+        // not load, so no member can be shown to belong: the install refuses
+        // and names the fixed reason for every member.
         let service = "label = \"codex\"\nway = \"service\"\naccount = \"agent\"\nreviewers = [\"alice\"]\nmax-sessions = 1\n";
         let session = "label = \"dev\"\nway = \"session\"\nusers = [\"carol\"]\nreviewers = [\"bob\"]\nmax-sessions = 1\n";
         let rules = LoadedRules::from_dir(&registry_dir(
@@ -757,11 +771,15 @@ mod tests {
         let host = with_members(b"xudo-agent:x:996:agent,carol\n");
         let (result, _, err) = planned_with(&host, BackendKind::Sudo, &registry, false);
         assert_eq!(result.unwrap_err(), ExitCode::Unusable);
-        assert!(
-            err.contains("refusing --agent-path: carol is in xudo-agent and no harness"),
-            "{err}"
-        );
-        assert!(!err.contains("agent is in xudo-agent"), "{err}");
+        for member in ["agent", "carol"] {
+            assert!(
+                err.contains(&format!(
+                    "refusing --agent-path: {member} is in xudo-agent and the registry could not be read (harness file dev.toml: the session way is not supported"
+                )),
+                "{err}"
+            );
+        }
+        assert!(err.contains("Nothing was written"), "{err}");
     }
 
     #[test]
@@ -832,16 +850,17 @@ mod tests {
     }
 
     #[test]
-    fn only_a_service_harness_account_is_a_registered_member() {
+    fn every_registered_harness_account_is_a_registered_member() {
         let service = "label = \"codex\"\nway = \"service\"\naccount = \"agent\"\nreviewers = [\"alice\"]\nmax-sessions = 1\n";
-        let session = "label = \"dev\"\nway = \"session\"\nusers = [\"carol\", \"dave\"]\nreviewers = [\"bob\"]\nmax-sessions = 1\n";
+        let other = "label = \"dev\"\nway = \"service\"\naccount = \"carol\"\nreviewers = [\"bob\"]\nmax-sessions = 1\n";
         let both = LoadedRules::from_dir(&registry_dir(
             "accounts",
-            &[("codex.toml", service), ("dev.toml", session)],
+            &[("codex.toml", service), ("dev.toml", other)],
         ));
-        // Only the service account: carol and dave may start a session, and
-        // a session harness keeps the password path.
-        assert_eq!(registry(both.as_ref()).accounts.unwrap(), ["agent"]);
+        assert_eq!(
+            registry(both.as_ref()).accounts.unwrap(),
+            ["agent", "carol"]
+        );
         let faulty =
             LoadedRules::from_dir(&registry_dir("accounts-fault", &[("x.toml", "wat = 1\n")]));
         assert!(registry(faulty.as_ref()).accounts.is_err());

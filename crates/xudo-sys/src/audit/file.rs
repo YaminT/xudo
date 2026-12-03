@@ -47,10 +47,11 @@
 //!    cut-back below runs while this process is still alive: looping into a
 //!    second `write` is how `RLIMIT_FSIZE` delivers `SIGXFSZ` and kills the
 //!    writer before a torn tail can be repaired. That holds for
-//!    `RLIMIT_FSIZE`. A fatal signal that is not a core-dump signal
-//!    (`SIGTERM`, `SIGHUP`, `SIGINT`) can still stop a `write` between pages
-//!    and leave a torn record; blocking signals around the write is a later
-//!    change. `EINTR` means that call wrote nothing, so it is tried once more;
+//!    `RLIMIT_FSIZE`. The writer holds the catchable signals from before it
+//!    takes the lock until after it lets it go ([`crate::HeldSignals`]), so a
+//!    relayed `SIGTERM`, `SIGHUP` or `SIGINT` cannot stop a `write` between
+//!    pages, nor a `SIGTSTP` stop the writer while it holds the lock; only
+//!    `SIGKILL` can, which also releases the lock. `EINTR` means that call wrote nothing, so it is tried once more;
 //!    a second interrupt is a failure too.
 //!    Then `fdatasync` — and, for a log's first record, `fsync` of the
 //!    directory too, since `fdatasync` makes the data durable but not the name
@@ -556,6 +557,9 @@ fn append_in(
     check: &dyn Fn(&Record) -> Result<(), AuditError>,
     publish: &mut dyn FnMut(&Record) -> Result<(), AuditError>,
 ) -> Result<Record, AuditError> {
+    // Held before the lock is taken and let go after it is released: `file`
+    // is dropped first. See [`crate::HeldSignals`].
+    let _held = crate::HeldSignals::hold(&crate::HostSyscalls);
     let path = dir_path.join(AUDIT_FILE_NAME);
     let mut file = open_log(dir, &path, owner, wait)?;
     write_record(&mut file, &path, build, check, publish)
@@ -1870,6 +1874,35 @@ mod tests {
             .unwrap();
         assert_eq!(seen_lock, Some(Err(Errno::WOULDBLOCK)));
         assert_eq!(read_chain(&dir), [record]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_relayed_stop_cannot_land_while_the_log_is_locked() {
+        // Attack: `sudo` relays the caller's SIGTSTP or SIGTERM to the gate
+        // while the gate holds the log's lock. Held, they stay pending. The
+        // kernel's own view of this thread's blocked set, read inside the
+        // lock, shows them held; once the append returns they are let go.
+        fn blocked() -> u64 {
+            let status = std::fs::read_to_string("/proc/thread-self/status").unwrap();
+            let line = status
+                .lines()
+                .find(|line| line.starts_with("SigBlk:"))
+                .unwrap();
+            u64::from_str_radix(line.trim_start_matches("SigBlk:").trim(), 16).unwrap()
+        }
+        let dir = scratch("held-signals");
+        let before = blocked();
+        let mut inside = None;
+        JsonlLog::opened_for_test(&dir)
+            .write(&refusal, &|_| Ok(()), &mut |_| {
+                inside = Some(blocked());
+                Ok(())
+            })
+            .unwrap();
+        let held = inside.unwrap();
+        assert_eq!(held & crate::HELD_SIGNALS, crate::HELD_SIGNALS);
+        assert_eq!(blocked(), before);
     }
 
     #[test]

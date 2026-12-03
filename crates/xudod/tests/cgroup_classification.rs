@@ -18,7 +18,9 @@ const PID: u32 = 4242;
 const UID: u32 = 1000;
 const ID: u64 = 90;
 const BOOT: &str = "abcdef01-2345-6789-abcd-ef0123456789";
-const NAME: &str = "agent-0123456789abcdef0123456789abcdef";
+const NAME: &str = "svc-claude";
+const UNIT: &str = "xudo-agent@claude.service";
+const STRAY: &str = "agent-0123456789abcdef0123456789abcdef";
 const WATCH_NAME: &str = "watch-0123456789abcdef0123456789abcdef";
 
 struct FakeCgroup {
@@ -44,7 +46,7 @@ impl FakeCgroup {
 
     fn scoped(record: Option<Vec<u8>>) -> Self {
         Self {
-            path: format!("0::/xudo.slice/{NAME}.scope\n").into_bytes(),
+            path: format!("0::/xudo.slice/{UNIT}\n").into_bytes(),
             inode: ID,
             facts: record.map(|record| ScopeFacts {
                 cgroup2: true,
@@ -73,6 +75,15 @@ impl FakeCgroup {
         if let Some(facts) = &mut cgroup.facts {
             facts.processes = vec![(PID, 998_877)];
         }
+        cgroup
+    }
+
+    /// A live, root-owned scope under the old session name, with a record
+    /// that names the current registry entry.
+    fn stray(record: Vec<u8>) -> Self {
+        let mut cgroup = Self::scoped(Some(record));
+        cgroup.path = format!("0::/xudo.slice/{STRAY}.scope\n").into_bytes();
+        cgroup.names = vec![STRAY.to_owned()];
         cgroup
     }
 
@@ -116,10 +127,10 @@ impl CgroupCalls for FakeCgroup {
         if self.fail_scope {
             return Err(SysError::unsupported("fake scope lookup"));
         }
-        Ok(name
-            .strip_suffix(".scope")
-            .filter(|name| *name == NAME || *name == WATCH_NAME)
-            .and(self.facts.clone()))
+        let known = name == UNIT
+            || name == format!("{STRAY}.scope")
+            || name == format!("{WATCH_NAME}.scope");
+        Ok(known.then(|| self.facts.clone()).flatten())
     }
     fn scope_names(&self) -> Result<Vec<String>, SysError> {
         Ok(self.names.clone())
@@ -267,6 +278,28 @@ fn a_live_root_registered_agent_scope_is_classified_from_its_record() {
         )
         .classification,
         Classification::EnrolledAgent { .. }
+    ));
+}
+
+#[test]
+fn a_stray_session_scope_record_is_unattested() {
+    // Attack: `agent-<hex>` in the record directory, its scope live and
+    // root-owned, its record naming the current `claude` entry. The broker
+    // never reads it as authority.
+    let cgroup = FakeCgroup::stray(record(UID, BOOT, 200, "agent"));
+    let identity = identify(UID, &cgroup, false, true);
+    assert!(matches!(
+        identity.cgroup_attestation,
+        CgroupAttestation::Recordless
+    ));
+    assert!(matches!(
+        classify_with_registry(
+            &identity,
+            &registry(),
+            "agent:x:1000:1000:Agent:/home/agent:/bin/sh\n"
+        )
+        .classification,
+        Classification::Unattested { .. }
     ));
 }
 

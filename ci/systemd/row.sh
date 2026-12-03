@@ -754,6 +754,18 @@ case $aa in
 active | activating) bad "xudo-agent@t still running after remove ($aa)" ;;
 *) good "xudo-agent@t stopped by remove ($aa)" ;;
 esac
+# Remove disables the instance and names it; what enrol wrote stays for purge.
+if [ ! -e /etc/systemd/system/multi-user.target.wants/xudo-agent@t.service ] &&
+    [ ! -L /etc/systemd/system/multi-user.target.wants/xudo-agent@t.service ] &&
+    [ -f /etc/systemd/system/xudo-agent@t.service.d/10-xudo.conf ] &&
+    [ -f /etc/xudo/harnesses.d/t.toml ] &&
+    grep -Fq 'xudo: enrolled harnesses kept: t.' /var/tmp/xudo-remove.log &&
+    grep -Fq 'sudo xudo agent remove <label>' /var/tmp/xudo-remove.log; then
+    good "remove disabled xudo-agent@t, kept its drop-in and entry, and named it"
+else
+    bad "remove left xudo-agent@t enabled, removed what purge owns, or did not name it"
+    cat /var/tmp/xudo-remove.log >&2
+fi
 if [ ! -e /run/xudo/sessions/svc-t ]; then good "svc-t record gone after remove"; else bad "svc-t record survived remove"; fi
 en=$(systemctl is-enabled xudod.socket 2>&1 || true)
 case $en in

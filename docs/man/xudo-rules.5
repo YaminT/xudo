@@ -1,4 +1,4 @@
-.TH XUDO-RULES 5 "2026-11-27" "xudo 0.1.0-beta.2" "File Formats"
+.TH XUDO-RULES 5 "2026-11-30" "xudo 0.1.0-beta.3" "File Formats"
 .SH NAME
 xudo-rules \- rule files for xudo
 .SH DESCRIPTION
@@ -23,8 +23,42 @@ generation. A registry file that fails the trust walk or does not parse leaves
 the registry empty and is reported as a registry fault (in
 .BR "xudo doctor" ,
 and in the evidence of every decision record): the rules still load, so a human
-keeps the password path, and no harness is armed for anyone. Removing a file
-disarms its harness the same way. Account names are resolved from
+keeps the password path, and no harness is armed for anyone. While the
+registry faults the gate takes every non-root member of the
+.B xudo\-agent
+group (every non-root caller, if
+.I /etc/group
+cannot be read) for an agent's account, which needs a reviewer's approval on
+the password path. Removing a file disarms its harness the same way.
+.PP
+A registry file has exactly the keys
+.BR label ,
+.BR way ,
+.BR account ,
+.B reviewers
+and
+.BR max\-sessions .
+.B way
+must be
+.BR \(dqservice\(dq :
+the harness runs as its own
+.BR account ,
+which no reviewer of any harness may be.
+A file with
+.B way = \(dqsession\(dq
+(a harness in the human's own account) is refused at load with
+\(lqthe session way is not supported: run the harness as a separate service
+account (xudo agent enrol)\(rq, and the registry is then a registry fault:
+a harness sharing the human's uid cannot be separated from the human at
+.BR kernel.yama.ptrace_scope=0 ,
+and one person cannot review themselves.
+.B max\-sessions
+(1 to 1024) is required, stored and hashed into the entry, and enforced by
+nothing; it stays so files
+.B xudo agent enrol
+already wrote still load.
+.PP
+Account names are resolved from
 .I /etc/passwd
 only (no NSS); a line whose uid does not parse is skipped, as glibc does. A missing or changed registration invalidates records that name
 the old entry.
@@ -486,13 +520,26 @@ a name containing
 .B .
 or
 .B +
-that is not an exact cache hit is read as an unanchored regular expression.
-On install it can select many packages, and it cannot remove one because the
-install action requires
-.BR \-\-no\-remove ,
-so
-.B deb\-name
-is unchanged there.
+that is not an exact cache hit is read as an unanchored regular expression:
+.B x.y+
+plans hundreds of installs and
+.B su.o
+selects
+.BR sudo .
+So the shipped install and dry-run actions run
+.BR /usr/bin/apt ,
+which keeps
+.B APT::Cmd::Pattern\-Only
+on (keyed on its own name): such a name is refused as an unknown package and
+an exact one, such as
+.BR python3.13 ,
+installs.
+An operator rule that installs through
+.B apt\-get
+inherits the regex reading; prefer
+.BR apt ,
+or list the names with
+.BR one\-of .
 On remove it can select many packages under a single confirmation, and a
 trailing
 .B +
@@ -678,7 +725,24 @@ protected package. Valid literal Debian names, including names with
 .B .
 or
 .BR + ,
-are compared exactly.
+are compared exactly, and for
+.B apt\-get
+also as the regular expression it reads them as: a name that could select a
+listed package
+.RB ( su.o ,
+.BR sud+o ,
+.BR openssh\-s.rver )
+matches, and so does
+.BR g++ ,
+whose stripped form
+.B g+
+would select
+.B rsyslog
+if no
+.B g++
+existed.
+.B apt
+reads none of them as a regex, so for it they are compared exactly.
 .PP
 These name checks see only the explicit argv operands. They cannot identify
 indirect removals, such as an apt conflict that removes

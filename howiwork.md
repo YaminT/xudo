@@ -1,6 +1,6 @@
 # howiwork.md — the source of truth
 
-This file describes the product that ships in xudo `0.1.0-beta.2`. The README,
+This file describes the product that ships in xudo `0.1.0-beta.3`. The README,
 site, man pages, and generated harness instructions derive from it. Keep their
 claims consistent with this file and with the implementation.
 
@@ -24,15 +24,14 @@ password-authenticated path.
 
 1. **Agent detection is not a security boundary.** Authorization comes only from kernel-attested facts (`SO_PEERPIDFD` + a root-created cgroup scope under `xudo.slice`). `CLAUDECODE`, `argv[0]`, `comm`, `cmdline`, `/proc/<pid>/exe`, and process ancestry are *unauthenticated hints*: record them in the audit trail, never branch authorization on them. A **verified harness** means exactly two things together: the kernel attests the caller is inside a live root-created scope, and a root-written registry entry names that scope's harness. Never a program name, an environment variable, or anything the caller sends.
 2. **No caller gets passwordless root by mistake or by default.** A command runs without a password only when the kernel attests the caller is inside a root-registered harness scope **and** a root-written rule allows that exact command for that harness. Everything else (a human, an unattested caller, a process that left its scope, a command no rule allows) takes the human path, where the machine's own `sudo` asks the password, or is denied. Misclassification may only withhold. Nothing the agent may run is closed to the human path.
-3. **A human decision is made where the requester cannot answer it.** Anything that needs a human (an `ido` entry, or the optional `xudo watch` check on the human path) is decided by the human on a channel the requesting process tree cannot answer: never from its stdin, stdout, or `/dev/tty`. "Needs a human" never resolves by itself; with no human, it does not run.
+3. **A human decision the agent path depends on is made where the requester cannot answer it.** Every such decision is made on a channel the requesting process tree cannot answer: never its stdin, stdout or `/dev/tty`, and never a uid it controls. These are: the password the machine's own `sudo` asks of the reviewer or root (xudo never sees it; an enrolled harness account has no usable password), a reviewer account that is never a harness account (an `ido` entry), or root through the machine's own `sudo` (`thaw`, `rules add --reviewed`, `install --agent-path`). "Needs a human" never resolves by itself; with no human, it does not run. `xudo watch` (`confirm_human_path`) is an optional extra on the human path, off by default: it does not claim to separate a same-uid requester, and the agent path never depends on it.
 
-What `xudo watch` checks is narrower than invariant 3 reads. The broker
-accepts a watcher of the requester's own uid in a different session on a
-different terminal (a pty or a virtual console), and nothing more: a process of
-that uid can open a pty in a new session and answer its own prompt. A watch
-approval is an extra check, not proof of a human; on the human path the
-password at `-auth` still applies, and the requester cannot supply it without
-the secret.
+`xudo watch` checks only this: the broker accepts a watcher of the
+requester's own uid in a different session on a different terminal (a pty or a
+virtual console), and nothing more. A process of that uid can open a pty in a
+new session and answer its own prompt. A watch approval is an extra check, not
+proof of a human; on the human path the password at `-auth` still applies, and
+the requester cannot supply it without the secret.
 
 ## Components and trust
 
@@ -59,7 +58,7 @@ missing state, or error fails closed.
 
 ## Harness enrollment and passwordless execution
 
-The shipped enrollment path is the **service way**. An operator runs
+The only enrollment path is the **service way**. An operator runs
 `sudo xudo agent enrol LABEL --account ACCOUNT --reviewer USER -- PROGRAM ARGS`
 for an existing dedicated account. Enrollment checks the account and its
 privilege paths, then creates a root-owned registry record, a systemd service
@@ -85,12 +84,16 @@ nothing, and `xudo doctor` shows the agent path as `disabled`. Root-created
 cgroups and registry state are the authentication basis; display names are
 not.
 
-The session way (a harness running in the human's own account) is parsed and
-loaded, but has no start command. A session harness shares the human's uid:
-with `kernel.yama.ptrace_scope = 0`, a process of that uid can read a typed
-password, `xudo watch` accepts a same-uid watcher on another tty, and a session
-registry entry can name the human's account. Run harnesses as separate service
-accounts. At a live value of 0, `--raise-ptrace-scope` writes only a sysctl
+A registry entry with `way = "session"` (a harness running in the human's own
+account) is refused at load: the whole registry then fails closed as a
+registry fault and no harness is armed. While the registry faults, the gate
+treats every non-root member of the `xudo-agent` group (every non-root caller,
+if `/etc/group` cannot be read) as an agent's account, which needs a
+reviewer's approval on the password path. A harness sharing the human's uid
+cannot be separated from the human at `kernel.yama.ptrace_scope = 0` (a process
+of that uid can read a typed password, and `xudo watch` accepts a same-uid
+watcher on another tty), and one person cannot review themselves. Run every
+harness as a separate service account (`xudo agent enrol`). At a live value of 0, `--raise-ptrace-scope` writes only a sysctl
 drop-in and leaves the agent path off; it takes effect only after
 `sudo sysctl --system` or reboot, and then `sudo xudo install --agent-path`
 turns the path on.
@@ -104,6 +107,15 @@ unattested callers. OpenDoas does not support this agent-path installation.
 An upgrade or plain `xudo install` turns the agent path off. `--uninstall`
 removes only exact files xudo manages; an edited ptrace-scope file is left in
 place with a warning.
+
+Removing the package (`apt remove`) stops and disables every
+`xudo-agent@<label>` unit and names the enrolled harnesses; their drop-ins and
+registry entries stay. `apt purge` then removes each drop-in that still starts
+with xudo's marker, the registry, the rules and `/var/lib/xudo` with the audit
+log (a remove keeps the log), and the `xudo` group. It keeps the credentials
+files under `/etc/xudo/agents`, every account, and the `xudo-agent` group, whose
+gid a deleted group would free for reuse. Remove a harness completely with
+`sudo xudo agent remove <label>` before removing xudo.
 
 ## Rules and outcomes
 
@@ -134,12 +146,11 @@ There are three outcomes:
    request. Denied commands never run.
 
 Human requests that match ordinary allow rules use the password-authenticated
-gate. The optional `xudo watch` flow can provide an extra human confirmation
-where policy requires it; it is not required for the passwordless harness
-path. No agent can answer a human confirmation from its own terminal or
-process tree, though a process of the requester's own uid can open a pty in a
-new session and answer a watch prompt there; the password at `-auth` still
-applies.
+gate. The optional `xudo watch` flow, off by default, adds a watch approval
+where policy requires one; the passwordless harness path never depends on it.
+A process of the requester's own uid can open a pty in a new session and
+answer a watch prompt, so a watch approval is not proof of a human; the
+password at `-auth` still applies.
 
 ### Typed `remove-path`
 
@@ -169,9 +180,10 @@ harness under `/run/xudo/rate`. Every invocation counts, including a refusal.
 It allows at most 60 invocations in a minute and 600 retained stamps in an
 hour; reaching a ceiling refuses the request and records the refusal with
 bounded coalescing. A missing, corrupt, unreadable, or busy ledger also
-refuses the request. Root can freeze all harnesses; a user can freeze that
-user's own harness. An attested harness cannot freeze or thaw; a process of a
-harness account outside its scope can freeze only its own uid marker. The
+refuses the request. Root can freeze all harnesses; a human reviewer's
+freeze stops the harnesses that name them as a reviewer and writes their own
+uid marker. An attested harness cannot freeze or thaw; a process of a harness
+account outside its scope can freeze only its own uid marker. The
 broker, gate, queue, freeze controls, and decision records use bounded
 root-owned state. Root's thaw lifts every freeze marker. A reviewer's thaw
 removes only that reviewer's uid marker, not any `frozen-h-<label>` marker.
@@ -206,8 +218,11 @@ cosign verify-blob --bundle xudo_<ver>_<arch>.deb.cosign.bundle \
 sudo apt install ./xudo_<ver>_<arch>.deb
 ```
 
-Replace `<ver>`, `<arch>`, and `<tag>` with the package version, `amd64` or
-`arm64`, and Git tag shown by the release. xudo has no `curl | sh` installer.
+Replace `<ver>`, `<arch>`, and `<tag>` with the version as the release's file
+names spell it, `amd64` or `arm64`, and the Git tag. GitHub turns the `~` of a
+Debian version into `.` in asset names, so for tag `v0.1.0-beta.3` the file is
+`xudo_0.1.0.beta.3_arm64.deb` (`<ver>` is `0.1.0.beta.3`), while `SHA256SUMS`
+keeps the `~`, which is why the check above rewrites it. xudo has no `curl | sh` installer.
 
 ## Limits
 

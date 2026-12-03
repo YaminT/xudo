@@ -24,7 +24,6 @@ xudo-gate = { path = "../xudo-gate", version = "0.1.0-beta.1" }
 # The root-lane guard every `tests/root_*.rs` begins with.
 xudo-tests = { path = "../xudo-tests", version = "0.1.0-beta.1" }
 assert_cmd.workspace = true
-predicates.workspace = true
 # `tests/root_probe.rs` installs the real snippet and writes a spool entry by
 # hand, with the same code the product uses for both.
 xudo-backend = { path = "../xudo-backend", version = "0.1.0-beta.1" }
@@ -35,10 +34,13 @@ xudo-audit = { path = "../xudo-audit", version = "0.1.0-beta.1" }
 xudo-wire = { path = "../xudo-wire", version = "0.1.0-beta.1" }
 xudod = { path = "../xudod", version = "0.1.0-beta.1" }
 # The pseudo-terminal `xudo exec` is driven on, the way `ido-bin`'s tests do it.
+# Also the pipe a relayed-signal test fills, and the signals it sends.
 rustix = { version = "1.1", default-features = false, features = [
   "std",
   "pty",
   "fs",
+  "pipe",
+  "process",
 ] }
 
 [features]
@@ -60,6 +62,12 @@ required-features = ["root-tests"]
 [[test]]
 name = "root_invocation_refusals"
 required-features = ["root-tests"]
+
+# Its own harness: the child it starts must have one thread, so a signal sent
+# to the process waits for the thread that blocks it. See the file's docs.
+[[test]]
+name = "exec_signals"
+harness = false
 
 [lints]
 workspace = true

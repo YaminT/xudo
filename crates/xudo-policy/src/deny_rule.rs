@@ -33,8 +33,11 @@ pub struct DenyClause {
 }
 
 impl DenyClause {
-    /// Whether this clause matches any argument.
-    pub fn matches(&self, argv: &Argv) -> bool {
+    /// Whether this clause matches any argument. With `regex_names`, the
+    /// program reads a name that is no exact package as a regular expression
+    /// (`apt-get` does; `apt` does not), so a name that, read that way, could
+    /// select a listed package matches too.
+    pub fn matches(&self, argv: &Argv, regex_names: bool) -> bool {
         match (&self.any_arg, &self.any_deb_name) {
             (Some(values), None) => argv
                 .as_slice()
@@ -44,6 +47,7 @@ impl DenyClause {
                 let normalized = deb_name(arg.as_bytes());
                 is_ambiguous_deb_pattern(normalized)
                     || values.iter().any(|v| normalized == v.as_bytes())
+                    || (regex_names && apt_regex_selects(arg.as_bytes(), values))
             }),
             _ => false,
         }
@@ -68,6 +72,50 @@ fn deb_name(argument: &[u8]) -> &[u8] {
         .split(|byte| matches!(byte, b':' | b'=' | b'/'))
         .next()
         .unwrap_or(argument)
+}
+
+/// Whether `apt-get` could select one of `names` for the operand
+/// `argument`. When no package has an operand's exact name, `apt-get` strips a
+/// trailing `+` or `-` and an `:arch`, `=version` or `/release`, and reads
+/// what is left as an unanchored, case-insensitive POSIX regular expression
+/// (`su.o` selects `sudo`, `openssh-s.rver` selects `openssh-server`, `sud+o`
+/// selects `sudo`). Both the stripped and the unstripped operand are tried,
+/// since which one `apt-get` reads depends on the archive. Only plain names
+/// reach a regex here (anything else is denied as ambiguous before this), and
+/// their only metacharacters are `.` and `+`; a pattern the `regex` crate
+/// does not accept counts as a match.
+fn apt_regex_selects(argument: &[u8], names: &[String]) -> bool {
+    let unstripped = argument
+        .split(|byte| matches!(byte, b':' | b'=' | b'/'))
+        .next()
+        .unwrap_or(argument);
+    [deb_name(argument), unstripped]
+        .iter()
+        .filter(|operand| operand.iter().any(|byte| matches!(byte, b'.' | b'+')))
+        .any(|operand| plain_name_regex_matches(operand, names))
+}
+
+/// `operand`, read the way glibc's `regcomp(REG_EXTENDED | REG_ICASE)` reads a
+/// plain package name (`.` any byte, `+` one or more of what precedes it, a
+/// run of `+` one `+`), searched for anywhere in each of `names`.
+fn plain_name_regex_matches(operand: &[u8], names: &[String]) -> bool {
+    let mut pattern = String::new();
+    let mut previous = None;
+    for byte in operand {
+        match (byte, previous) {
+            (b'+', Some(b'+')) => {}
+            (b'.' | b'+', _) => pattern.push(char::from(*byte)),
+            _ => pattern.push_str(&regex::escape(&char::from(*byte).to_string())),
+        }
+        previous = Some(*byte);
+    }
+    regex::bytes::RegexBuilder::new(&pattern)
+        .case_insensitive(true)
+        .size_limit(1 << 16)
+        .build()
+        .map_or(true, |regex| {
+            names.iter().any(|name| regex.is_match(name.as_bytes()))
+        })
 }
 
 /// Apt accepts several pattern syntaxes in package operands. A token that is
@@ -120,10 +168,16 @@ impl DenyRule {
     /// Whether this rule matches the executable basename and canonical argv.
     pub fn matches(&self, exe: &[u8], argv: &Argv) -> bool {
         let basename = exe.rsplit(|byte| *byte == b'/').next().unwrap_or(exe);
+        // `apt` turns `APT::Cmd::Pattern-Only` on, keyed on its own name;
+        // `apt-get` reads a name that is no exact package as a regex.
+        let regex_names = basename == b"apt-get";
         self.program
             .iter()
             .any(|program| program.as_bytes() == basename)
-            && self.all.iter().all(|clause| clause.matches(argv))
+            && self
+                .all
+                .iter()
+                .all(|clause| clause.matches(argv, regex_names))
     }
 
     /// Validates all bounds and grammar constraints.
@@ -373,6 +427,84 @@ mod tests {
         assert!(!pattern_denied("python3.12"));
     }
 
+    /// The shipped install-as-removal clause's names, under `exe`.
+    fn protected_install_denied(exe: &[u8], name: &str) -> bool {
+        let deny = rule(vec![
+            DenyClause {
+                any_arg: Some(vec!["install".into(), "reinstall".into()]),
+                any_deb_name: None,
+            },
+            DenyClause {
+                any_arg: None,
+                any_deb_name: Some(
+                    ["xudo", "sudo", "rsyslog", "openssh-server"]
+                        .map(String::from)
+                        .to_vec(),
+                ),
+            },
+        ]);
+        deny.matches(exe, &Argv::new(["-y", "install", "--", name]))
+    }
+
+    #[test]
+    fn denies_install_via_interior_dot_pattern_su_dot_o() {
+        // apt-get finds no package `su.o`, reads it as a regex, and selects
+        // sudo (Ubuntu 26.04 plans 611 installs, sudo among them).
+        assert!(protected_install_denied(b"/usr/bin/apt-get", "su.o"));
+        assert!(protected_install_denied(b"/usr/bin/apt-get", "SU.O"));
+        assert!(protected_install_denied(b"/usr/bin/apt-get", "x.do"));
+        assert!(protected_install_denied(b"/usr/bin/apt-get", "su.o:amd64"));
+    }
+
+    #[test]
+    fn denies_install_via_interior_plus_pattern_sud_plus_o() {
+        assert!(protected_install_denied(b"/usr/bin/apt-get", "sud+o"));
+        assert!(protected_install_denied(b"/usr/bin/apt-get", "sud++o"));
+        // With the install marker stripped, and without: both are tried.
+        assert!(protected_install_denied(b"/usr/bin/apt-get", "su.o+"));
+    }
+
+    #[test]
+    fn denies_install_via_openssh_s_dot_rver() {
+        assert!(protected_install_denied(
+            b"/usr/bin/apt-get",
+            "openssh-s.rver"
+        ));
+        assert!(protected_install_denied(b"/usr/bin/apt-get", "h-s.r"));
+    }
+
+    #[test]
+    fn apt_reads_the_same_names_literally_and_installs_unrelated_ones() {
+        // `apt` keeps `APT::Cmd::Pattern-Only` on: no regex, so no match.
+        for name in ["su.o", "sud+o", "openssh-s.rver"] {
+            assert!(!protected_install_denied(b"/usr/bin/apt", name), "{name}");
+        }
+        // Names whose regex reading selects nothing protected.
+        for name in ["python3.13", "libstdc++6", "ba.h", "ripgrep", "x11-utils"] {
+            assert!(
+                !protected_install_denied(b"/usr/bin/apt-get", name),
+                "{name}"
+            );
+        }
+        // `g++` stripped is `g+`, which selects `rsyslog` if no `g++` exists:
+        // through apt-get the safety net withholds it; through apt it is a name.
+        assert!(protected_install_denied(b"/usr/bin/apt-get", "g++"));
+        assert!(!protected_install_denied(b"/usr/bin/apt", "g++"));
+    }
+
+    #[test]
+    fn a_plain_name_reads_as_glibcs_extended_regex() {
+        let names = ["sudo".to_owned()];
+        assert!(plain_name_regex_matches(b"s.d", &names));
+        assert!(plain_name_regex_matches(b"su+d", &names));
+        assert!(plain_name_regex_matches(b"su++d", &names));
+        assert!(plain_name_regex_matches(b"S", &names));
+        assert!(!plain_name_regex_matches(b"s-d", &names));
+        assert!(!plain_name_regex_matches(b"sud.o", &names));
+        // Only operands with `.` or `+` are read as a regex at all.
+        assert!(!apt_regex_selects(b"sud", &names));
+    }
+
     #[test]
     fn any_arg_keeps_option_spellings_byte_exact() {
         let deny = rule(vec![DenyClause {
@@ -406,8 +538,8 @@ mod tests {
             any_deb_name: Some(vec!["x".into()]),
         };
         let argv = Argv::new(["x"]);
-        assert!(!none.matches(&argv));
-        assert!(!both.matches(&argv));
+        assert!(!none.matches(&argv, true));
+        assert!(!both.matches(&argv, true));
     }
 
     #[test]

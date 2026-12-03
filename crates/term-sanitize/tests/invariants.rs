@@ -20,14 +20,17 @@ fn any_limits() -> impl Strategy<Value = Limits> {
 
 proptest! {
     /// Nothing a terminal interprets survives: no control characters other
-    /// than newline, no bidi formatting, no zero-width characters.
+    /// than newline, no bidi formatting, no zero-width or blank-rendering
+    /// characters (a sample of the full set; the unit tests hold the table).
     #[test]
     fn output_never_contains_terminal_significant_characters(
         input in proptest::collection::vec(any::<u8>(), 0..512),
+        text in any::<String>(),
         limits in any_limits(),
     ) {
-        let clean = display_bytes(&input, limits);
-        for ch in clean.text.chars() {
+        let from_bytes = display_bytes(&input, limits);
+        let from_text = display_str(&text, limits);
+        for ch in from_bytes.text.chars().chain(from_text.text.chars()) {
             prop_assert!(ch == '\n' || !ch.is_control(), "control {ch:?} survived");
             prop_assert!(
                 !matches!(
@@ -39,7 +42,14 @@ proptest! {
                 "bidi {ch:?} survived"
             );
             prop_assert!(
-                !matches!(ch, '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}' | '\u{00AD}'),
+                !matches!(
+                    ch,
+                    '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}' | '\u{00AD}'
+                        | '\u{2028}' | '\u{2029}' | '\u{3164}' | '\u{115F}' | '\u{1160}'
+                        | '\u{FFA0}' | '\u{2800}' | '\u{180E}' | '\u{034F}' | '\u{2064}'
+                        | '\u{FE00}'..='\u{FE0F}' | '\u{E0000}'..='\u{E007F}'
+                        | '\u{00A0}' | '\u{3000}' | '\u{E000}'..='\u{F8FF}'
+                ),
                 "invisible {ch:?} survived"
             );
         }

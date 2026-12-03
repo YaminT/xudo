@@ -3,7 +3,7 @@ source: crates/xudo/src/doctor.rs
 expression: human(&fixed)
 ---
 platform     test
-kernel       6.8 via SO_PEERPIDFD (kernel supports attestation for the planned agent path; agent path not in this build)
+kernel       6.8 via SO_PEERPIDFD (the kernel can attest a harness for the agent path)
 rules dir    /usr/bin
 ruleset      1 action(s), 0 deny rule(s), 1 file(s), generation e23df87444d6
 no service lifecycle rule: copy /usr/share/xudo/examples/20-services-lifecycle.toml to /etc/xudo/rules.d/ and list your units
@@ -45,5 +45,6 @@ a command that needs root starts with the backend, which asks for their password
 
 Nothing was changed.
 
-This build performs no privileged operation. Agent detection is not a
-security boundary; the allowlist and the compiled-in deny-list are.
+Doctor only reads. Agent detection is not a security boundary: the
+kernel-attested harness unit, the root-written rules and the compiled-in
+deny-list are.

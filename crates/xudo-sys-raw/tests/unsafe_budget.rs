@@ -6,8 +6,8 @@
 //! cannot see is the *configuration* that makes that true. A crate that stops
 //! inheriting the workspace lints, an `allow` or `expect` of `unsafe_code`
 //! anywhere in this crate (where the lint is only `deny`) — its tests and
-//! build script included — a second crate depending on this one, or a sixth
-//! block in `sys` all compile cleanly. These tests are the review that does
+//! build script included — a second crate depending on this one, or one
+//! block more than the budget in `sys` all compile cleanly. These tests are the review that does
 //! not get tired.
 //!
 //! # Tokens, not substrings
@@ -367,6 +367,53 @@ fn no_unsafe_appears_outside_raw_anywhere_in_the_workspace() {
         offenders.is_empty(),
         "unsafe outside xudo-sys-raw's sys module:\n{}",
         offenders.join("\n")
+    );
+}
+
+/// The budget as last reviewed, and the calls it pays for. Raised from 7 to 8
+/// for `rt_sigaction(SIGPIPE, SIG_DFL)` (beta.3): the gate starts a granted
+/// program with `SIGPIPE` at its default instead of the ignored disposition
+/// Rust's runtime leaves behind. Editing the number in `sys.rs` alone fails
+/// below, so a raise is a change to this file too, where review sees it.
+const REVIEWED_BUDGET: usize = 8;
+const REVIEWED_CALLS: [&str; 7] = [
+    "mark_cloexec_from",
+    "signal_mask",
+    "default_sigpipe",
+    "peer_pidfd",
+    "peer_cred",
+    "pidfd_info",
+    "exec_fd",
+];
+
+/// The names of the public functions in `tokens`, each once.
+fn public_functions(tokens: &[Token]) -> Vec<String> {
+    let mut names: Vec<String> = tokens
+        .windows(3)
+        .filter(|w| word(w.first(), "pub") && word(w.get(1), "fn"))
+        .filter_map(|w| match w.get(2) {
+            Some(Token::Word(name)) => Some(name.clone()),
+            _ => None,
+        })
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+#[test]
+fn the_published_budget_is_the_reviewed_one_and_pays_for_the_reviewed_calls() {
+    let text = fs::read_to_string(raw_rs()).unwrap();
+    assert!(
+        text.contains(&format!("**Budget: {REVIEWED_BUDGET} `unsafe` blocks.**")),
+        "sys.rs publishes a budget other than the reviewed {REVIEWED_BUDGET}"
+    );
+    let mut reviewed: Vec<String> = REVIEWED_CALLS.iter().map(|s| (*s).to_owned()).collect();
+    reviewed.sort();
+    assert_eq!(
+        public_functions(&tokens(&text)),
+        reviewed,
+        "sys.rs exposes a call the budget was not reviewed for, or lost one"
     );
 }
 

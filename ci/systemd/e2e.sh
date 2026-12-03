@@ -78,17 +78,26 @@ pam_pristine() {
 wants=/etc/systemd/system/multi-user.target.wants/xudo-agent@e2e.service
 
 # --- A clean host. The rows above removed the package but left `t` enrolled
-# (its drop-in, its enablement, its account in the agent groups) and their
-# configuration. Purge that, so the journey starts where an operator would.
-for d in /etc/systemd/system/xudo-agent@*.service.d; do
-    if [ -d "$d" ]; then rm -rf "$d"; fi
-done
-rm -f /etc/systemd/system/multi-user.target.wants/xudo-agent@*.service
-systemctl daemon-reload
+# (its drop-in, its registry entry, its account in the agent groups, its
+# credentials file) and their configuration. Purge removes what xudo wrote and
+# marked, and keeps the credentials file, the account and the xudo-agent group.
+printf 'TOKEN=operator-written\n' >>/etc/xudo/agents/t.env
 if ! apt-get purge -y xudo >/var/tmp/e2e-purge.log 2>&1; then
     cat /var/tmp/e2e-purge.log >&2
     bad "e2e: purge the package left by the rows"
 fi
+if [ ! -e /etc/systemd/system/xudo-agent@t.service.d ] && [ ! -e /etc/xudo/harnesses.d ] &&
+    [ ! -e /etc/xudo/rules.d ] && grep -q 'operator-written' /etc/xudo/agents/t.env &&
+    ! ls /etc/systemd/system/*.wants/xudo-agent@* >/dev/null 2>&1 &&
+    getent group xudo-agent >/dev/null && id xudoagent >/dev/null 2>&1 &&
+    grep -q '^xudo: kept the harness credentials files:.* /etc/xudo/agents/t\.env' /var/tmp/e2e-purge.log; then
+    good "e2e: purge removes the drop-in and entry xudo wrote, keeps credentials, groups and accounts"
+else
+    bad "e2e: purge removes the drop-in and entry xudo wrote, keeps credentials, groups and accounts"
+    cat /var/tmp/e2e-purge.log >&2
+fi
+rm -rf /etc/xudo
+systemctl daemon-reload
 ! id xudoagent >/dev/null 2>&1 || userdel xudoagent
 members=$(getent group xudo-agent | cut -d: -f4)
 if [ -z "$members" ] && [ ! -e /etc/xudo ] &&

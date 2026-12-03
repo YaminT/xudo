@@ -111,7 +111,7 @@ fn the_host_cgroup_adapter_reads_the_callers_live_kernel_identity() {
 fn the_pure_cgroup_and_peer_decisions_run_through_the_external_fake_seams() {
     let (socket, _other) = UnixStream::pair().unwrap();
     let peer_fd = socket.as_fd();
-    let agent_name = "agent-0123456789abcdef0123456789abcdef";
+    let agent_name = "svc-codex";
     let scope_record = b"committed".to_vec();
     let facts = ScopeFacts {
         cgroup2: true,
@@ -129,7 +129,7 @@ fn the_pure_cgroup_and_peer_decisions_run_through_the_external_fake_seams() {
     };
     let fake = FakeCgroup {
         info: Ok(42),
-        proc: Ok(b"0::/xudo.slice/agent-a.scope\n".to_vec()),
+        proc: Ok(b"0::/xudo.slice/xudo-agent@codex.service\n".to_vec()),
         inode: Ok(42),
         alive: true,
         names: vec![agent_name.to_owned()],
@@ -140,7 +140,7 @@ fn the_pure_cgroup_and_peer_decisions_run_through_the_external_fake_seams() {
         identity,
         CgroupIdentity {
             id: 42,
-            path: "/xudo.slice/agent-a.scope".to_owned(),
+            path: "/xudo.slice/xudo-agent@codex.service".to_owned(),
             rung: CgroupRung::PidfdInfo,
             fallback_errno: None,
         }
@@ -163,7 +163,7 @@ fn the_pure_cgroup_and_peer_decisions_run_through_the_external_fake_seams() {
             "PIDFD_GET_INFO",
             &std::io::Error::from_raw_os_error(25),
         )),
-        proc: Ok(b"0::/xudo.slice/agent-a.scope\n".to_vec()),
+        proc: Ok(b"0::/xudo.slice/xudo-agent@codex.service\n".to_vec()),
         inode: Ok(42),
         alive: true,
         names: Vec::new(),
@@ -210,12 +210,14 @@ mod props {
 
     use super::*;
 
+    /// `watch-<32 hex>` or `svc-<label>`. `agent-<32 hex>`, a session
+    /// scope's, is not committed: the registry refuses the session way.
     fn committed(name: &str) -> bool {
-        name.split_once('-').is_some_and(|(kind, hex)| {
-            (kind == "agent" || kind == "watch")
-                && hex.len() == 32
-                && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
-        })
+        if let Some(label) = name.strip_prefix("svc-") {
+            return xudo_policy::valid_harness_label(label);
+        }
+        name.strip_prefix("watch-")
+            .is_some_and(|hex| hex.len() == 32 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
     }
 
     proptest! {
@@ -226,6 +228,8 @@ mod props {
             name in prop_oneof![
                 "\\PC{0,48}",
                 "(pending-)?(agent|watch)-[0-9a-fA-Fg-z]{0,40}",
+                "agent-[0-9a-f]{32}",
+                "(pending-)?svc-[a-zA-Z0-9-]{0,34}",
             ],
         ) {
             prop_assume!(!committed(&name));
@@ -252,7 +256,7 @@ mod props {
             };
             let scope = scope_status(&fake, 42, 1000, &|_, record_name| {
                 Some(RecordIdentity {
-                    kind: if record_name.starts_with("agent-") {
+                    kind: if record_name.starts_with("agent-") || record_name.starts_with("svc-") {
                         ScopeKind::Agent
                     } else {
                         ScopeKind::Watch

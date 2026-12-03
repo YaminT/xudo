@@ -2,8 +2,9 @@
 //!
 //! A harness is a name root chose, not a fact about a binary. This module
 //! parses one registry file and answers whether a live session record still
-//! names that exact entry. It does not read the filesystem, and nothing here
-//! grants a passwordless run yet.
+//! names that exact entry. It does not read the filesystem. Every entry is a
+//! service under its own account: a `way = "session"` file is refused at
+//! load with [`SESSION_WAY_REFUSED`].
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,20 +14,24 @@ use sha2::{Digest, Sha256};
 /// Separates an entry hash from every other SHA-256 the project computes.
 const ENTRY_DOMAIN: &[u8] = b"xudo.harness.entry.v1\0";
 
-/// The most reviewers, or session users, one entry may name.
+/// The most reviewers one entry may name.
 const MAX_NAMES: usize = 32;
 
-/// The most concurrent sessions one entry may declare.
+/// The largest `max-sessions` a file may declare.
 const MAX_SESSIONS: u32 = 1024;
 
-/// How a harness is started.
+/// Why a `way = "session"` entry is refused, word for word.
+pub const SESSION_WAY_REFUSED: &str = "the session way is not supported: run the harness as a separate service account (xudo agent enrol)";
+
+/// How a harness is started: as a service under its own account, the only way.
+///
+/// A record and a registry file still carry the word, so a later way can be
+/// added without a new format; anything else fails to parse.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum HarnessWay {
     /// A long-running service under its own account (`User=`).
     Service,
-    /// A session a listed person may start, under that person's uid.
-    Session,
 }
 
 impl HarnessWay {
@@ -34,7 +39,6 @@ impl HarnessWay {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Service => "service",
-            Self::Session => "session",
         }
     }
 }
@@ -44,15 +48,12 @@ impl HarnessWay {
 pub struct HarnessEntry {
     /// The label root chose. `[a-z0-9-]{1,32}`.
     pub label: String,
-    /// Service or session.
-    pub way: HarnessWay,
-    /// The service account, when [`HarnessWay::Service`].
-    pub account: Option<String>,
-    /// Who may start a session, when [`HarnessWay::Session`].
-    pub users: Vec<String>,
+    /// The service account the harness runs as.
+    pub account: String,
     /// Who may see this harness's ask-human entries.
     pub reviewers: Vec<String>,
-    /// How many live sessions root allows. Stored and hashed; not enforced yet.
+    /// `max-sessions` from the file: required, stored and hashed, enforced by
+    /// nothing (a service has one unit). Kept so enrolled files still load.
     pub max_sessions: u32,
     hash: [u8; 32],
 }
@@ -74,31 +75,24 @@ impl HarnessEntry {
             })
     }
 
-    /// Whether `uid` is the service account or one of the session users.
+    /// Whether `uid` is the service account.
     ///
     /// `resolve` maps an account name to a uid. A name it cannot resolve does
     /// not match: a missing account withholds the harness.
     pub fn uid_matches(&self, uid: u32, resolve: &dyn Fn(&str) -> Option<u32>) -> bool {
-        match self.way {
-            HarnessWay::Service => self
-                .account
-                .as_deref()
-                .is_some_and(|name| resolve(name) == Some(uid)),
-            HarnessWay::Session => self.users.iter().any(|name| resolve(name) == Some(uid)),
-        }
+        resolve(&self.account) == Some(uid)
     }
 
     /// Canonical bytes of the fields that define the entry. Not the file bytes:
-    /// comments and spacing are not policy.
+    /// comments and spacing are not policy. The way and an empty user list
+    /// are still written, so an entry hashes as it did when a file could name
+    /// session users.
     pub fn canonical(&self) -> Vec<u8> {
         let mut out = Vec::new();
         put(&mut out, self.label.as_bytes());
-        put(&mut out, self.way.as_str().as_bytes());
-        put(&mut out, self.account.as_deref().unwrap_or("").as_bytes());
-        put_len(&mut out, self.users.len());
-        for user in &self.users {
-            put(&mut out, user.as_bytes());
-        }
+        put(&mut out, HarnessWay::Service.as_str().as_bytes());
+        put(&mut out, self.account.as_bytes());
+        put_len(&mut out, 0);
         put_len(&mut out, self.reviewers.len());
         for reviewer in &self.reviewers {
             put(&mut out, reviewer.as_bytes());
@@ -139,12 +133,11 @@ impl HarnessRegistry {
 
     /// Whether a live record still names this registry and this uid.
     ///
-    /// The label must be present, the way and the entry hash must be the
-    /// current entry's, and the uid must be the account or a listed user.
+    /// The label must be present, the entry hash must be the current entry's,
+    /// and the uid must be the account's.
     pub fn attests(
         &self,
         label: &str,
-        way: HarnessWay,
         entry_hash: &str,
         uid: u32,
         resolve: &dyn Fn(&str) -> Option<u32>,
@@ -152,7 +145,7 @@ impl HarnessRegistry {
         let Some(entry) = self.get(label) else {
             return false;
         };
-        entry.way == way && entry.hash_hex() == entry_hash && entry.uid_matches(uid, resolve)
+        entry.hash_hex() == entry_hash && entry.uid_matches(uid, resolve)
     }
 
     /// Builds a registry from named file texts.
@@ -188,18 +181,12 @@ impl HarnessRegistry {
 }
 
 /// A reviewer decides what a harness's agents queue, so no reviewer may be a
-/// harness account or user, of this entry or of any other: an agent that could
-/// act as its own reviewer would approve itself.
+/// harness account, of this entry or of any other: an agent that could act as
+/// its own reviewer would approve itself.
 fn refuse_reviewer_overlap(entries: &BTreeMap<String, HarnessEntry>) -> Result<(), HarnessError> {
     for entry in entries.values() {
         for reviewer in &entry.reviewers {
-            let owner = entries.values().find(|other| {
-                other
-                    .account
-                    .iter()
-                    .chain(other.users.iter())
-                    .any(|name| name == reviewer)
-            });
+            let owner = entries.values().find(|other| other.account == *reviewer);
             if let Some(owner) = owner {
                 return Err(HarnessError::ReviewerIsHarnessAccount {
                     label: entry.label.clone(),
@@ -260,29 +247,41 @@ pub enum HarnessError {
         /// The second file.
         file: String,
     },
-    /// A reviewer is also the account or a user of some harness.
+    /// A reviewer is also the account of some harness.
     #[error(
-        "harness {label}: reviewer {reviewer} is an account or user of harness {owner}; reviewers must be disjoint from every harness's account and users"
+        "harness {label}: reviewer {reviewer} is the account of harness {owner}; reviewers must be disjoint from every harness's account"
     )]
     ReviewerIsHarnessAccount {
         /// The harness that lists the reviewer.
         label: String,
         /// The reviewer.
         reviewer: String,
-        /// The harness whose account or user the reviewer is.
+        /// The harness whose account the reviewer is.
         owner: String,
+    },
+    /// The file says `way = "session"`: a harness in the human's own account.
+    ///
+    /// A harness sharing the human's uid cannot be told apart from the human
+    /// at `ptrace_scope` 0, and one person cannot review themselves.
+    #[error("harness file {file}: {SESSION_WAY_REFUSED}")]
+    SessionWay {
+        /// The file.
+        file: String,
     },
 }
 
+/// The file as written. `way` is read as text and `users` as any value, so a
+/// session file reaches [`validate_harness`] and is refused with
+/// [`HarnessError::SessionWay`] whatever else it holds.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct HarnessFile {
     label: String,
-    way: HarnessWay,
+    way: String,
     #[serde(default)]
     account: Option<String>,
     #[serde(default)]
-    users: Option<Vec<String>>,
+    users: Option<toml::Value>,
     reviewers: Vec<String>,
     max_sessions: u32,
 }
@@ -344,6 +343,14 @@ fn validate_harness(
         file: file.to_owned(),
         reason,
     };
+    if parsed.way == "session" {
+        return Err(HarnessError::SessionWay {
+            file: file.to_owned(),
+        });
+    }
+    if parsed.way != HarnessWay::Service.as_str() {
+        return Err(invalid(format!("way {:?} is not \"service\"", parsed.way)));
+    }
     if !valid_harness_label(&parsed.label) {
         return Err(invalid(format!(
             "label {:?} is not [a-z0-9-]{{1,32}}",
@@ -363,44 +370,25 @@ fn validate_harness(
         )));
     }
     validate_names(file, "reviewers", &parsed.reviewers, 1)?;
-    let (account, users) = match parsed.way {
-        HarnessWay::Service => {
-            if parsed.users.is_some() {
-                return Err(invalid(
-                    "a service harness names account, not users".to_owned(),
-                ));
-            }
-            let Some(account) = parsed.account else {
-                return Err(invalid(
-                    "a service harness must name its account".to_owned(),
-                ));
-            };
-            if !valid_account_name(&account) {
-                return Err(invalid(format!(
-                    "account {account:?} is not an account name"
-                )));
-            }
-            (Some(account), Vec::new())
-        }
-        HarnessWay::Session => {
-            if parsed.account.is_some() {
-                return Err(invalid(
-                    "a session harness names users, not account".to_owned(),
-                ));
-            }
-            let Some(users) = parsed.users else {
-                return Err(invalid("a session harness must name its users".to_owned()));
-            };
-            validate_names(file, "users", &users, 1)?;
-            (None, users)
-        }
+    if parsed.users.is_some() {
+        return Err(invalid(
+            "a service harness names account, not users".to_owned(),
+        ));
+    }
+    let Some(account) = parsed.account else {
+        return Err(invalid(
+            "a service harness must name its account".to_owned(),
+        ));
     };
+    if !valid_account_name(&account) {
+        return Err(invalid(format!(
+            "account {account:?} is not an account name"
+        )));
+    }
     let reviewers = parsed.reviewers;
     let mut entry = HarnessEntry {
         label: parsed.label,
-        way: parsed.way,
         account,
-        users,
         reviewers,
         max_sessions: parsed.max_sessions,
         hash: [0; 32],
@@ -545,6 +533,22 @@ reviewers = ["carol"]
 max-sessions = 1
 "#;
 
+    /// A second service harness whose account is `alice`.
+    const CLAUDE: &str = r#"
+label = "claude"
+way = "service"
+account = "alice"
+reviewers = ["carol"]
+max-sessions = 1
+"#;
+
+    fn a_parse_error() -> HarnessError {
+        HarnessError::Parse {
+            file: String::new(),
+            reason: String::new(),
+        }
+    }
+
     fn overlap_error(files: &[(&str, &str)]) -> HarnessError {
         HarnessRegistry::from_files(files.iter().copied()).unwrap_err()
     }
@@ -566,23 +570,9 @@ max-sessions = 1
     }
 
     #[test]
-    fn a_reviewer_that_is_a_harness_user_fails_to_load() {
-        let text = SESSION.replace(r#"["carol"]"#, r#"["bob"]"#);
-        let error = overlap_error(&[("claude.toml", &text)]);
-        assert_eq!(
-            error,
-            HarnessError::ReviewerIsHarnessAccount {
-                label: "claude".to_owned(),
-                reviewer: "bob".to_owned(),
-                owner: "claude".to_owned(),
-            }
-        );
-    }
-
-    #[test]
     fn a_reviewer_overlapping_another_harness_fails_to_load() {
-        // alice reviews codex but is a user of claude.
-        let error = overlap_error(&[("codex.toml", SERVICE), ("claude.toml", SESSION)]);
+        // alice reviews codex but is the account of claude.
+        let error = overlap_error(&[("codex.toml", SERVICE), ("claude.toml", CLAUDE)]);
         assert_eq!(
             error,
             HarnessError::ReviewerIsHarnessAccount {
@@ -591,12 +581,17 @@ max-sessions = 1
                 owner: "claude".to_owned(),
             }
         );
-        let other = SESSION.replace(r#"["carol"]"#, r#"["agent"]"#);
-        let error = overlap_error(&[("codex.toml", SERVICE), ("claude.toml", &other)]);
-        assert!(matches!(
+        let other = CLAUDE.replace(r#"["carol"]"#, r#"["agent"]"#);
+        let service = SERVICE.replace(r#"["alice"]"#, r#"["carol"]"#);
+        let error = overlap_error(&[("codex.toml", &service), ("claude.toml", &other)]);
+        assert_eq!(
             error,
-            HarnessError::ReviewerIsHarnessAccount { ref reviewer, .. } if reviewer == "agent"
-        ));
+            HarnessError::ReviewerIsHarnessAccount {
+                label: "claude".to_owned(),
+                reviewer: "agent".to_owned(),
+                owner: "codex".to_owned(),
+            }
+        );
     }
 
     #[test]
@@ -604,7 +599,7 @@ max-sessions = 1
         let service = SERVICE.replace(r#"["alice"]"#, r#"["carol"]"#);
         let registry = HarnessRegistry::from_files([
             ("codex.toml", service.as_str()),
-            ("claude.toml", SESSION),
+            ("claude.toml", CLAUDE),
         ])
         .unwrap();
         assert_eq!(registry.entries().count(), 2);
@@ -617,9 +612,7 @@ max-sessions = 1
     #[test]
     fn a_service_file_parses_and_its_hash_is_stable() {
         let entry = service();
-        assert_eq!(entry.way, HarnessWay::Service);
-        assert_eq!(entry.account.as_deref(), Some("agent"));
-        assert!(entry.users.is_empty());
+        assert_eq!(entry.account, "agent");
         assert_eq!(entry.hash_hex().len(), 64);
         assert_eq!(entry.hash_hex(), service().hash_hex());
         assert!(
@@ -628,23 +621,107 @@ max-sessions = 1
                 .bytes()
                 .all(|byte| byte.is_ascii_hexdigit())
         );
-        assert_eq!(entry.way.as_str(), "service");
-        assert_eq!(HarnessWay::Session.as_str(), "session");
+        assert_eq!(HarnessWay::Service.as_str(), "service");
     }
 
     #[test]
-    fn a_session_file_parses_and_matches_only_its_users() {
-        let entry = parse_harness_file("claude.toml", SESSION).unwrap();
-        let resolve = |name: &str| match name {
-            "alice" => Some(1000),
-            "bob" => Some(1001),
-            _ => None,
-        };
-        assert!(entry.uid_matches(1000, &resolve));
-        assert!(entry.uid_matches(1001, &resolve));
-        assert!(!entry.uid_matches(1002, &resolve));
-        assert!(!service().uid_matches(1000, &resolve));
+    fn an_entry_hashes_as_it_did_before_the_session_way_was_refused() {
+        // A live service record names this digest: refusing the session way
+        // must not void every record of an enrolled service.
+        assert_eq!(
+            service().hash_hex(),
+            "5c54dc2ba74463d14bea501b80779b937566fe1cde3997e8a6be09e1c419654e"
+        );
+    }
+
+    #[test]
+    fn a_session_way_file_is_refused_at_load_with_the_fixed_text() {
+        let error = parse_harness_file("claude.toml", SESSION).unwrap_err();
+        assert_eq!(
+            error,
+            HarnessError::SessionWay {
+                file: "claude.toml".to_owned()
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            format!("harness file claude.toml: {SESSION_WAY_REFUSED}")
+        );
+        assert_eq!(
+            SESSION_WAY_REFUSED,
+            "the session way is not supported: run the harness as a separate service account (xudo agent enrol)"
+        );
+        // The whole registry fails closed, even beside a good file.
+        let service = SERVICE.replace(r#"["alice"]"#, r#"["dave"]"#);
+        assert_eq!(
+            HarnessRegistry::from_files([
+                ("codex.toml", service.as_str()),
+                ("claude.toml", SESSION)
+            ])
+            .unwrap_err(),
+            error
+        );
+    }
+
+    #[test]
+    fn a_session_way_file_is_refused_whatever_else_it_holds() {
+        // Naming an account, naming nobody, odd users, a bad label or
+        // reviewer overlap: the way is refused first, with the same text.
+        for text in [
+            SESSION.replace("users = [\"alice\", \"bob\"]\n", "account = \"alice\"\n"),
+            SESSION.replace("users = [\"alice\", \"bob\"]\n", ""),
+            SESSION.replace("[\"alice\", \"bob\"]", "[1, {}]"),
+            SESSION.replace("[\"carol\"]", "[\"bob\"]"),
+            SESSION.replace("max-sessions = 1", "max-sessions = 0"),
+            SESSION.replace("\"claude\"", "\"Bad Label\""),
+            format!("users = \"alice\"\n{SESSION}").replacen(
+                "users = [\"alice\", \"bob\"]\n",
+                "",
+                1,
+            ),
+        ] {
+            assert_eq!(
+                parse_harness_file("claude.toml", &text).unwrap_err(),
+                HarnessError::SessionWay {
+                    file: "claude.toml".to_owned()
+                },
+                "{text}"
+            );
+        }
+        // An unknown key is still refused, before any way is read.
+        assert_eq!(
+            std::mem::discriminant(
+                &parse_harness_file("claude.toml", &format!("{SESSION}extra = 1\n")).unwrap_err()
+            ),
+            std::mem::discriminant(&a_parse_error())
+        );
+    }
+
+    #[test]
+    fn a_way_other_than_service_is_refused() {
+        for way in ["Service", "sessions", "", "scope"] {
+            let text = SERVICE.replace("\"service\"", &format!("{way:?}"));
+            let error = parse_harness_file("codex.toml", &text).unwrap_err();
+            assert_eq!(
+                error,
+                HarnessError::Invalid {
+                    file: "codex.toml".to_owned(),
+                    reason: format!("way {way:?} is not \"service\""),
+                },
+                "{way}"
+            );
+        }
+        let missing = SERVICE.replace("way = \"service\"\n", "");
+        assert_eq!(
+            std::mem::discriminant(&parse_harness_file("codex.toml", &missing).unwrap_err()),
+            std::mem::discriminant(&a_parse_error())
+        );
+    }
+
+    #[test]
+    fn a_service_entry_matches_only_its_account() {
         assert!(service().uid_matches(7, &|name| (name == "agent").then_some(7)));
+        assert!(!service().uid_matches(8, &|name| (name == "agent").then_some(7)));
         assert!(!service().uid_matches(7, &|_| None));
     }
 
@@ -666,19 +743,26 @@ max-sessions = 1
     }
 
     #[test]
-    fn a_file_that_names_both_ways_or_neither_is_refused() {
+    fn a_service_file_with_users_or_without_an_account_is_refused() {
         let both = SERVICE.replace(
             "account = \"agent\"\n",
             "account = \"agent\"\nusers = [\"alice\"]\n",
         );
-        assert!(parse_harness_file("codex.toml", &both).is_err());
+        assert_eq!(
+            parse_harness_file("codex.toml", &both).unwrap_err(),
+            HarnessError::Invalid {
+                file: "codex.toml".to_owned(),
+                reason: "a service harness names account, not users".to_owned(),
+            }
+        );
         let neither = SERVICE.replace("account = \"agent\"\n", "");
-        assert!(parse_harness_file("codex.toml", &neither).is_err());
-        let session_account =
-            SESSION.replace("users = [\"alice\", \"bob\"]\n", "account = \"alice\"\n");
-        assert!(parse_harness_file("claude.toml", &session_account).is_err());
-        let session_without = SESSION.replace("users = [\"alice\", \"bob\"]\n", "");
-        assert!(parse_harness_file("claude.toml", &session_without).is_err());
+        assert_eq!(
+            parse_harness_file("codex.toml", &neither).unwrap_err(),
+            HarnessError::Invalid {
+                file: "codex.toml".to_owned(),
+                reason: "a service harness must name its account".to_owned(),
+            }
+        );
     }
 
     #[test]
@@ -721,13 +805,6 @@ max-sessions = 1
         assert!(
             HarnessRegistry::from_files([("codex.toml", "not = valid registry data")]).is_err()
         );
-        assert!(
-            HarnessRegistry::from_files([(
-                "claude.toml",
-                &SESSION.replace("[\"alice\", \"bob\"]", "[\"bad name\"]")
-            )])
-            .is_err()
-        );
         assert!(!valid_harness_label(""));
         assert!(!valid_harness_label("A"));
         assert!(valid_harness_label("a"));
@@ -739,7 +816,7 @@ max-sessions = 1
         let service = SERVICE.replace("[\"alice\"]", "[\"carol\"]");
         let ok = HarnessRegistry::from_files([
             ("codex.toml", service.as_str()),
-            ("claude.toml", SESSION),
+            ("claude.toml", CLAUDE),
         ])
         .unwrap();
         assert!(ok.get("codex").is_some());
@@ -769,48 +846,11 @@ max-sessions = 1
         let registry = HarnessRegistry::from_files([("codex.toml", SERVICE)]).unwrap();
         let entry = registry.get("codex").unwrap();
         let resolve = test_account_uid;
-        assert!(registry.attests(
-            "codex",
-            HarnessWay::Service,
-            &entry.hash_hex(),
-            1000,
-            &resolve
-        ));
-        assert!(!registry.attests(
-            "missing",
-            HarnessWay::Service,
-            &entry.hash_hex(),
-            1000,
-            &resolve
-        ));
-        assert!(!registry.attests(
-            "codex",
-            HarnessWay::Session,
-            &entry.hash_hex(),
-            1000,
-            &resolve
-        ));
-        assert!(!registry.attests(
-            "codex",
-            HarnessWay::Service,
-            &"ab".repeat(32),
-            1000,
-            &resolve
-        ));
-        assert!(!registry.attests(
-            "codex",
-            HarnessWay::Service,
-            &entry.hash_hex(),
-            1001,
-            &resolve
-        ));
-        assert!(!HarnessRegistry::empty().attests(
-            "codex",
-            HarnessWay::Service,
-            &entry.hash_hex(),
-            1000,
-            &resolve
-        ));
+        assert!(registry.attests("codex", &entry.hash_hex(), 1000, &resolve));
+        assert!(!registry.attests("missing", &entry.hash_hex(), 1000, &resolve));
+        assert!(!registry.attests("codex", &"ab".repeat(32), 1000, &resolve));
+        assert!(!registry.attests("codex", &entry.hash_hex(), 1001, &resolve));
+        assert!(!HarnessRegistry::empty().attests("codex", &entry.hash_hex(), 1000, &resolve));
     }
 
     #[test]
@@ -820,13 +860,7 @@ max-sessions = 1
         let resolve = test_account_uid;
         assert!(entry.uid_matches(1000, &resolve));
         assert_eq!(test_account_uid("unregistered"), None);
-        assert!(!registry.attests(
-            "unregistered",
-            HarnessWay::Service,
-            &entry.hash_hex(),
-            1000,
-            &resolve
-        ));
+        assert!(!registry.attests("unregistered", &entry.hash_hex(), 1000, &resolve));
     }
 
     #[test]
@@ -834,13 +868,7 @@ max-sessions = 1
         let registered = HarnessRegistry::from_files([("codex.toml", SERVICE)]).unwrap();
         let entry = registered.get("codex").unwrap();
         let empty = HarnessRegistry::empty();
-        assert!(!empty.attests(
-            "codex",
-            HarnessWay::Service,
-            &entry.hash_hex(),
-            1000,
-            &|_| None
-        ));
+        assert!(!empty.attests("codex", &entry.hash_hex(), 1000, &|_| None));
     }
 
     #[test]
@@ -849,7 +877,7 @@ max-sessions = 1
         let new_text = SERVICE.replace("max-sessions = 4", "max-sessions = 5");
         let current = HarnessRegistry::from_files([("codex.toml", new_text)]).unwrap();
         let old_hash = old.get("codex").unwrap().hash_hex();
-        assert!(!current.attests("codex", HarnessWay::Service, &old_hash, 1000, &|_| None));
+        assert!(!current.attests("codex", &old_hash, 1000, &|_| None));
     }
 
     #[test]

@@ -76,6 +76,16 @@ mod tests {
         fn mark_cloexec_from(&self, first: u32) -> Result<(), SysError> {
             self.0.mark_cloexec_from(first)
         }
+        fn signal_mask(
+            &self,
+            how: xudo_sys::MaskHow,
+            set: xudo_sys::SignalSet,
+        ) -> Result<xudo_sys::SignalSet, SysError> {
+            self.0.signal_mask(how, set)
+        }
+        fn default_sigpipe(&self) -> Result<(), SysError> {
+            self.0.default_sigpipe()
+        }
         fn peer_pidfd(&self, socket: BorrowedFd<'_>) -> Result<OwnedFd, SysError> {
             self.0.peer_pidfd(socket)
         }
@@ -118,7 +128,9 @@ mod tests {
         assert_eq!(live.scope_id, None);
         assert_eq!(live.boot_id, None);
     }
-    const NAME: &str = "agent-0123456789abcdef0123456789abcdef";
+    const NAME: &str = "svc-codex";
+    const UNIT: &str = "xudo-agent@codex.service";
+    const SCOPE_NAME: &str = "agent-0123456789abcdef0123456789abcdef";
     const WATCH_NAME: &str = "watch-0123456789abcdef0123456789abcdef";
 
     struct Cgroup {
@@ -144,7 +156,7 @@ mod tests {
 
         fn agent(record: Vec<u8>) -> Self {
             Self {
-                path: format!("0::/xudo.slice/{NAME}.scope\n").into_bytes(),
+                path: format!("0::/xudo.slice/{UNIT}\n").into_bytes(),
                 facts: Some(ScopeFacts {
                     cgroup2: true,
                     inode: 90,
@@ -222,10 +234,10 @@ mod tests {
             if self.fail_scope {
                 return Err(SysError::unsupported("fake scope lookup"));
             }
-            Ok(name
-                .strip_suffix(".scope")
-                .filter(|name| *name == NAME || *name == WATCH_NAME)
-                .and(self.facts.clone()))
+            let known = name == UNIT
+                || name == format!("{SCOPE_NAME}.scope")
+                || name == format!("{WATCH_NAME}.scope");
+            Ok(known.then(|| self.facts.clone()).flatten())
         }
         fn scope_names(&self) -> Result<Vec<String>, SysError> {
             Ok(self.names.clone())
@@ -251,6 +263,8 @@ mod tests {
         let descriptor = fd();
         assert_eq!(syscalls.ptrace_scope().unwrap(), 1);
         let _ = syscalls.mark_cloexec_from(3);
+        let _ = syscalls.signal_mask(xudo_sys::MaskHow::Block, 1);
+        assert!(syscalls.default_sigpipe().is_ok());
         let _ = syscalls.peer_pidfd(descriptor.as_fd());
         let _ = syscalls.peer_cred(descriptor.as_fd());
         let _ = syscalls.pidfd_info(descriptor.as_fd(), 0);
@@ -342,9 +356,42 @@ mod tests {
             result.facts.classification,
             Classification::EnrolledAgent {
                 agent_id: "codex".to_owned(),
-                session_id: format!("{NAME}.scope"),
+                session_id: UNIT.to_owned(),
                 declared_yolo: false,
             }
+        );
+    }
+
+    #[test]
+    fn a_stray_session_scope_record_is_unattested_at_the_gate() {
+        // Attack: a live, root-owned scope under the old session name, whose
+        // record names the current registry entry. The gate never reads it as
+        // a harness: the scope has no committed record name.
+        let peers = fake_peers(100);
+        let syscalls = FakeSyscalls::new().with_boot_id(Ok(BOOT.to_owned()));
+        let mut cgroup = Cgroup::agent(record(1000, BOOT, 200));
+        cgroup.path = format!("0::/xudo.slice/{SCOPE_NAME}.scope\n").into_bytes();
+        cgroup.names = vec![SCOPE_NAME.to_owned()];
+        let result = classify_with_registry(
+            &cgroup,
+            &peers,
+            &syscalls,
+            &registry(),
+            PASSWD,
+            AncestorPin {
+                caller: (100, 500),
+                uid: 1000,
+                child: (200, 700),
+                now_boottime_ms: 50,
+            },
+        );
+        assert_eq!(result.attested_class, AttestedClass::Unattested);
+        assert_eq!(result.scope_id, None);
+        assert_eq!(
+            result.facts.classification.enrolled_agent_id(),
+            None,
+            "{:?}",
+            result.facts.classification
         );
     }
 
@@ -353,7 +400,7 @@ mod tests {
         let live = super::registered_scope(
             xudo_sys::Scope {
                 kind: xudo_sys::ScopeKind::Agent,
-                name: format!("{NAME}.scope"),
+                name: UNIT.to_owned(),
                 record: b"{}".to_vec(),
             },
             90,
@@ -501,7 +548,7 @@ mod tests {
     #[test]
     fn a_user_manager_scope_named_like_an_agent_is_not_an_agent_scope() {
         let user_scope = Cgroup {
-            path: format!("0::/user.slice/{NAME}.scope\n").into_bytes(),
+            path: format!("0::/user.slice/{UNIT}\n").into_bytes(),
             ..Cgroup::outside()
         };
         let result = classify_case(
@@ -741,7 +788,7 @@ mod tests {
         // A recordless peer beneath the broker slice is Unattested; a regular
         // user session is Human. A failed record lookup is Unattested.
         let recordless = Cgroup {
-            path: format!("0::/xudo.slice/{NAME}.scope\n").into_bytes(),
+            path: format!("0::/xudo.slice/{UNIT}\n").into_bytes(),
             ..Cgroup::outside()
         };
         assert_eq!(

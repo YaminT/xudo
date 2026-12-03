@@ -2062,7 +2062,7 @@ mod tests {
         let fx = fixture("cli-doctor-kernel");
         let (_, out, _) = run_ops(&fx, &BlindOps, &["doctor"]);
         assert!(
-            out.contains("kernel       6.8 via SO_PEERPIDFD (kernel supports attestation for the planned agent path; agent path not in this build)"),
+            out.contains("kernel       6.8 via SO_PEERPIDFD (the kernel can attest a harness for the agent path)"),
             "{out}"
         );
     }
@@ -3329,10 +3329,8 @@ args = [{ name = "target", matcher = { pattern = "[a-z.]+" } }]
             !out.contains("deny-rule:"),
             "shipped deny rules have workspace adversarial coverage: {out}"
         );
-        assert!(
-            out.contains("xudo.protect.pkg-remove for apt is inert today"),
-            "{out}"
-        );
+        // The install actions run through `apt`, so its protect rules bite.
+        assert!(!out.contains("for apt is inert"), "{out}");
         assert!(
             out.contains("xudo.protect.dpkg-remove for dpkg is inert today"),
             "{out}"
@@ -3527,6 +3525,40 @@ args = [{ name = "verb", matcher = { literal = "status" } }]
         assert!(
             lints[0]["message"].as_str().unwrap().contains("near-miss"),
             "{out}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn check_refuses_a_session_way_registry_entry_with_the_fixed_text() {
+        let root = unique_dir("cli-check-session-way");
+        let _ = std::fs::remove_dir_all(&root);
+        let rules = root.join("rules.d");
+        let harnesses = root.join("harnesses.d");
+        std::fs::create_dir_all(&rules).unwrap();
+        std::fs::create_dir_all(&harnesses).unwrap();
+        std::fs::write(
+            harnesses.join("claude.toml"),
+            "label = \"claude\"\nway = \"session\"\nusers = [\"alice\"]\nreviewers = [\"bob\"]\nmax-sessions = 1\n",
+        )
+        .unwrap();
+        let fixture = Fixture { dir: rules };
+        let (code, out, err) = fixture.run(&["--output", "json", "check"]);
+        assert_eq!(code, ExitCode::LintError, "{out}{err}");
+        let parsed: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let messages = parsed["lint"]["harness_lints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item["message"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(messages.contains("no harness is armed"), "{messages}");
+        assert!(
+            messages.contains(
+                "harness file claude.toml: the session way is not supported: run the harness as a separate service account (xudo agent enrol)"
+            ),
+            "{messages}"
         );
         let _ = std::fs::remove_dir_all(root);
     }

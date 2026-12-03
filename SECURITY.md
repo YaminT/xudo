@@ -10,13 +10,14 @@ The package and plain `xudo install` install only the password-authenticated
 gate rule. The passwordless agent path is off until an operator enrolls a
 service harness, grants it an exact rule, and explicitly runs
 `sudo xudo install --agent-path` on sudo or sudo-rs. OpenDoas does not support
-that opt-in path. Enrollment alone grants no command. The session way (a
-harness running in the human's own account) is parsed and loaded but has no
-start command. A session harness shares the human's uid: at
-`kernel.yama.ptrace_scope = 0`, a process of that uid can read a typed
-password, `xudo watch` accepts a same-uid watcher on another tty, and a
-registry entry can name the human's account. Run harnesses as separate service
-accounts. A service harness's own account is trusted exactly like the
+that opt-in path. Enrollment alone grants no command. A registry entry with
+`way = "session"` (a harness running in the human's own account) is refused
+at load, and the whole registry then fails closed. A harness sharing the
+human's uid cannot be separated from the human at
+`kernel.yama.ptrace_scope = 0` (a process of that uid can read a typed
+password, and `xudo watch` accepts a same-uid watcher on another tty), and one
+person cannot review themselves. Run every harness as a separate service
+account (`xudo agent enrol`). A service harness's own account is trusted exactly like the
 harness: a process of that account outside the unit (an SSH key login, a cron
 or at job, a lingering user manager) is not in the scope, but it can edit the
 harness's home directory and configuration, or kill the harness so the unit
@@ -32,11 +33,19 @@ nothing, and `xudo doctor` shows the agent path as `disabled`. At 0,
 off; it takes effect only after `sudo sysctl --system` or reboot, and then the
 install turns the path on.
 
-`xudo watch` requires only a different session, a different terminal and a
-pty or virtual console for a watcher of the requester's own uid: a process of
-that uid can open a pty in a new session and answer its own prompt. Treat a
-watch approval as an extra check on the human path; the password at `-auth`
-still applies.
+The human decisions the agent path depends on are made where the requester
+cannot answer them: never its stdin, stdout or `/dev/tty`, and never a uid it
+controls. These are the password the machine's own `sudo` asks of the reviewer
+or root (xudo never sees it; an enrolled harness account has no usable
+password), a reviewer account that is never a harness account, and root
+through the machine's own `sudo`. "Needs a human" never resolves by itself;
+with no human, it does not run. `xudo watch`
+(`confirm_human_path`) is an optional extra on the human path, off by default,
+and the agent path never depends on it. It requires only a different session,
+a different terminal and a pty or virtual console for a watcher of the
+requester's own uid: a process of that uid can open a pty in a new session and
+answer its own prompt. Treat a watch approval as an extra check on the human
+path; the password at `-auth` still applies.
 
 ## Security boundary
 
@@ -77,8 +86,9 @@ host configuration responsibility.
   and argument length, but no later arguments and no digest. A process can
   rewrite its title, and a failed read is recorded as `unavailable`. Hints
   never change an authorization decision.
-- A reviewer must make human decisions outside the requesting process tree.
-  Root-held `ask-human` entries are written by the broker and read through it;
+- An `ask-human` entry is decided by a configured reviewer account that is
+  never a harness account. Root-held `ask-human` entries are written by the
+  broker and read through it;
   the requester can see its own entry but cannot edit, claim, release, or
   answer it. `ido` asks the broker to release or run an entry; it does not
   rewrite queue files. The reviewer rechecks policy and enters the host
@@ -96,6 +106,36 @@ host configuration responsibility.
   packs from a directory you own.
 - The system uses systemd and journald on Debian 13, Ubuntu 24.04, and Ubuntu
   26.04, amd64 and arm64. Other releases and distributions are not supported.
+
+- A caller can make xudo stop by having the gate killed while it writes an
+  audit record. The gate and the audit writer hold the catchable signals
+  `sudo` relays, so a relayed stop, `SIGTERM`, `SIGHUP` or `SIGINT` waits
+  until the record is written and the log's lock released. `SIGKILL` cannot
+  be held: a caller that sends `SIGALRM` to its own `sudo` gets `SIGHUP` and
+  `SIGTERM` sent to the gate and, about 2.5 seconds later, `SIGKILL`. The kill
+  releases the lock. If it lands inside a record's `write`, the log can end
+  in a partial record. That cut has been reasoned about from how the kernel
+  stops a write, not reproduced, and the window is narrow: one write of one
+  record, and passwordless refusals from an agent stop being appended past
+  60 a minute.
+  - **It fails closed.** Every later writer, the broker and the gate alike,
+    finds a last line it cannot continue from and refuses every xudo request,
+    the human path included, until an operator acts. Nothing is granted and
+    no record is skipped. The machine's own `sudo` is not affected.
+  - **xudo does not repair it by itself.** A partial last line looks the same
+    as an edited one, and cutting it back automatically would remove the
+    evidence of either.
+  - **To recover,** keep the damaged log and let a new chain start:
+    1. `sudo mv /var/lib/xudo/audit.jsonl /var/lib/xudo/audit.jsonl.damaged-$(date +%s)`.
+       A writer that was waiting checks the name again once it holds the
+       lock, so nothing is appended to the moved file.
+    2. `sudo xudo audit --log /var/lib/xudo/audit.jsonl.damaged-<time> --against-journal`
+       names the damaged line and compares the records before it with the
+       ones journald received.
+    3. Copy the damaged file to your incident records: purging the package
+       deletes `/var/lib/xudo`.
+
+    The next request starts a new chain at `/var/lib/xudo/audit.jsonl`.
 
 The broker and gate both fail closed on policy, registry, queue, or audit
 errors. That can make xudo unavailable until an operator fixes the host; it

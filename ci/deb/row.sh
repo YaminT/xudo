@@ -46,7 +46,9 @@ if grep -q 'no probe program is a regular file' /tmp/apt.log; then
     fail "install probe found no regular program"
 fi
 grep -Fq 'every privileged request asks for a password' /tmp/apt.log || fail "first install notice missing"
-grep -Fq 'There is no' /tmp/apt.log || fail "first install notice omitted agent-path status"
+grep -Fq 'The agent path' /tmp/apt.log || fail "first install notice omitted agent-path status"
+grep -Fq 'sudo xudo install --agent-path' /tmp/apt.log || fail "first install notice omitted the agent-path opt-in"
+grep -Fq 'kernel.yama.ptrace_scope' /tmp/apt.log || fail "first install notice omitted the ptrace_scope requirement"
 grep -Fq '/usr/share/doc/xudo/SECURITY.md' /tmp/apt.log || fail "first install notice omitted local SECURITY.md path"
 grep -Fq 'https://github.com/YaminT/xudo/blob/main/SECURITY.md' /tmp/apt.log || fail "first install notice omitted SECURITY.md URL"
 grep -Fq 'Agent detection is not a security boundary' /tmp/apt.log || fail "first install notice omitted detection boundary"
@@ -195,8 +197,29 @@ if grep -q 'no xudo rule installed' /tmp/apt.log; then
     fail "upgrade with a rule said there was none"
 fi
 
+# An enrolled harness, as `xudo agent enrol` leaves one: its marked drop-in
+# (and an operator's beside it), its enablement, its registry entry and its
+# credentials file. Remove disables it and names it; purge removes what xudo
+# wrote and marked and keeps the rest.
+dropin=/etc/systemd/system/xudo-agent@x.service.d
+link=/etc/systemd/system/multi-user.target.wants/xudo-agent@x.service
+mkdir -p "$dropin" /etc/systemd/system/multi-user.target.wants /etc/xudo/harnesses.d /etc/xudo/agents
+printf '# Managed by xudo.\n[Service]\nUser=x\n' >"$dropin/10-xudo.conf"
+mkdir -p /etc/systemd/system/xudo-agent@y.service.d
+printf '# Managed by xudo.\n' >/etc/systemd/system/xudo-agent@y.service.d/10-xudo.conf
+printf '[Service]\nNice=5\n' >/etc/systemd/system/xudo-agent@y.service.d/20-mine.conf
+mkdir -p /etc/systemd/system/xudo-agent@z.service.d
+printf '# An operator wrote this one.\n' >/etc/systemd/system/xudo-agent@z.service.d/10-xudo.conf
+ln -sf /usr/lib/systemd/system/xudo-agent@.service "$link"
+printf '# Managed by xudo.\nlabel = "x"\nway = "service"\naccount = "xagent"\nreviewers = ["xreviewer"]\nmax-sessions = 1\n' >/etc/xudo/harnesses.d/x.toml
+printf '# Managed by xudo.\nTOKEN=secret\n' >/etc/xudo/agents/x.env
+
 # Remove leaves config-files. Purge from that state, and leave the distro's sudoers.d files.
 apt remove xudo
+[ ! -e "$link" ] && [ ! -L "$link" ] || fail "remove left xudo-agent@x enabled"
+[ -f "$dropin/10-xudo.conf" ] && [ -f /etc/xudo/harnesses.d/x.toml ] || fail "remove deleted what purge owns"
+grep -Fq 'xudo: enrolled harnesses kept: x.' /tmp/apt.log || fail "remove did not name the enrolled harness"
+grep -Fq 'sudo xudo agent remove <label>' /tmp/apt.log || fail "remove did not say how to clear a harness"
 gone $rule
 gone /usr/bin/xudo
 [ -d /etc/xudo/rules.d ] || fail "remove deleted the conffiles"
@@ -206,6 +229,15 @@ dpkg -s xudo | grep -q '^Status: deinstall ok config-files' || fail "remove did 
 [ ! -e "$timer" ] && [ ! -L "$timer" ] || fail "remove left the timer enabled"
 apt purge xudo
 gone $rule
+gone "$dropin"
+[ -f /etc/systemd/system/xudo-agent@y.service.d/20-mine.conf ] || fail "purge removed an operator's drop-in"
+gone /etc/systemd/system/xudo-agent@y.service.d/10-xudo.conf
+[ -f /etc/systemd/system/xudo-agent@z.service.d/10-xudo.conf ] || fail "purge removed an unmarked drop-in"
+rm -rf /etc/systemd/system/xudo-agent@y.service.d /etc/systemd/system/xudo-agent@z.service.d
+grep -q 'TOKEN=secret' /etc/xudo/agents/x.env || fail "purge removed a credentials file"
+grep -Fq 'kept the harness credentials files: /etc/xudo/agents/x.env' /tmp/apt.log || fail "purge did not name the kept credentials"
+[ "$(ls -A /etc/xudo)" = agents ] || fail "purge left more than the credentials in /etc/xudo"
+rm -rf /etc/xudo
 gone /etc/xudo
 gone /var/lib/xudo
 ! getent group xudo >/dev/null || fail "purge left the group"

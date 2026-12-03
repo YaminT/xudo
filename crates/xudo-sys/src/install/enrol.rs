@@ -504,10 +504,9 @@ pub fn remove_agent(
     }
     let unit = unit_name(label);
     let registry_text = text(&registry, current)?;
-    let account = listed(&[(format!("{label}.toml"), registry_text.clone())])?
-        .into_iter()
-        .next()
-        .map(|agent| agent.account);
+    // Parsed before anything stops: a file that does not load (a
+    // `way = "session"` one) is refused with the unit still as it was.
+    let agents = listed(&[(format!("{label}.toml"), registry_text.clone())])?;
     systemctl_ok(host, &["disable", "--now", unit.as_str()])?;
     // Only a unit that is down: `activating`, `deactivating` and `reloading`
     // are not.
@@ -526,11 +525,12 @@ pub fn remove_agent(
     lines.push(format!("removed {}", drop_in_dir(label)));
     systemctl_ok(host, &["daemon-reload"])?;
     // Only the memberships enrol recorded as its own; a group is never deleted.
-    if let Some(account) = account {
+    for agent in &agents {
+        let account = &agent.account;
         for group in joined_groups(&registry_text) {
             let file = host.read_file("/etc/group")?.unwrap_or_default();
-            if is_listed(&file, &account, &group) {
-                host.remove_member(&group, &account)?;
+            if is_listed(&file, account, &group) {
+                host.remove_member(&group, account)?;
                 lines.push(format!("removed {account} from group {group}"));
             }
         }

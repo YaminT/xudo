@@ -4,7 +4,7 @@ expression: "render::json_of(&report)"
 ---
 {
   "schema_version": 1,
-  "xudo_version": "0.1.0-beta.2",
+  "xudo_version": "0.1.0-beta.3",
   "platform": "test",
   "exec_path": "xudo exec runs /usr/bin/sudo on the gate",
   "kernel": {
@@ -14,7 +14,7 @@ expression: "render::json_of(&report)"
     "agent_path_available": true,
     "withheld_because": null,
     "resolution": "openat2(RESOLVE_NO_SYMLINKS|RESOLVE_BENEATH)",
-    "summary": "6.8 via SO_PEERPIDFD (kernel supports attestation for the planned agent path; agent path not in this build)"
+    "summary": "6.8 via SO_PEERPIDFD (the kernel can attest a harness for the agent path)"
   },
   "ruleset": {
     "dir": "/usr/bin",

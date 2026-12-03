@@ -35,6 +35,8 @@ jobs:
         os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
 
       - name: Install toolchain
         # rust-toolchain.toml pins the channel and components.
@@ -293,6 +295,29 @@ jobs:
           path: ${{ runner.temp }}/repro
       - name: Package matches the rebuild on another runner
         run: ci/repro/compare.sh "$RUNNER_TEMP/repro/repro-sha256.txt" target/deb/xudo_*.deb
+
+  # The PUBLISHED beta.2 package, checksum and cosign signature verified,
+  # upgraded to the package built from this commit under systemd as PID 1, then
+  # removed and purged. Needs the network: it fails, never skips, without it.
+  upgrade-published:
+    name: upgrade from the published release (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        with:
+          tool: just@1.59.0,cargo-auditable@0.7.7
+          fallback: none
+      - name: Upgrade the signed beta.2 to this commit's package
+        run: just upgrade-from-published
 
   # The installed .deb with the broker under systemd as PID 1, in throwaway
   # containers. ci/systemd/run.sh boots systemd; the unit files are not loosened

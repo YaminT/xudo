@@ -76,6 +76,7 @@ fn stale_shipped_feature_claim(text: &str) -> bool {
         "passwordless agent path is not in this release",
         "passwordless agent path is not yet shipped",
         "does not enroll or authenticate agents",
+        "there is no agent path in this release",
     ]
     .iter()
     .any(|claim| flat.contains(claim))
@@ -416,6 +417,51 @@ fn rust_doc_comment_check_catches_stale_claims_and_allows_current_wording() {
 }
 
 #[test]
+fn public_docs_reject_an_invariant_pasted_into_the_queue_description() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut pages = public_pages();
+    for file in [
+        "llms.txt",
+        "site/llms.txt",
+        "docs/man/ido.1",
+        "docs/man/ido-queue.5",
+        "docs/man/xudo-rules.5",
+    ] {
+        pages.push((
+            file.to_owned(),
+            fs::read_to_string(root.join(file)).unwrap(),
+        ));
+    }
+    for (file, text) in pages {
+        let flat = flatten_claim(&text);
+        for fragment in [
+            "an ask-human entry is the human decisions",
+            "xudo watch root-held ask-human entries",
+        ] {
+            assert!(!flat.contains(fragment), "{file}: {fragment}");
+        }
+    }
+    let security = flatten_claim(&fs::read_to_string(root.join("SECURITY.md")).unwrap());
+    assert_eq!(
+        security
+            .matches("the human decisions the agent path depends on are made")
+            .count(),
+        1
+    );
+    assert!(security.contains(
+        "an ask-human entry is decided by a configured reviewer account that is never a harness account. root-held ask-human entries"
+    ));
+    assert!(
+        security
+            .contains("root-held ask-human entries are written by the broker and read through it")
+    );
+    assert!(security.contains(
+        "the requester can see its own entry but cannot edit, claim, release, or answer it"
+    ));
+    assert!(security.contains("the reviewer rechecks policy and enters the host backend's password before a queued command runs"));
+}
+
+#[test]
 fn public_docs_pin_correct_queue_freeze_session_and_audit_limits() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let how = fs::read_to_string(root.join("howiwork.md")).unwrap();
@@ -433,7 +479,7 @@ fn public_docs_pin_correct_queue_freeze_session_and_audit_limits() {
         let flat = flatten_claim(text);
         assert!(flat.contains("root's thaw lifts every"));
         assert!(flat.contains("same-uid watcher on another tty"));
-        assert!(flat.contains("no start command"));
+        assert!(flat.contains("is refused at load"));
     }
     assert!(flatten_claim(&how).contains("bounded, caller-controlled argv[0]"));
     assert!(flatten_claim(&security).contains("bounded, caller-controlled argv[0]"));
@@ -460,6 +506,36 @@ fn public_docs_say_a_fuse_mount_can_stall_the_reviewed_pack_read() {
         ] {
             assert!(flat.contains(needle), "{file}: {needle}");
         }
+    }
+}
+
+#[test]
+fn security_md_says_a_killed_gate_can_stop_xudo_and_how_to_recover() {
+    // The residual after beta.3's signal hold: sudo turns a relayed SIGALRM
+    // into SIGKILL, which no process can hold, so a record can be cut. The
+    // docs must say it fails closed, that xudo does not repair the tail on its
+    // own (that would erase evidence of an edit), and how an operator keeps
+    // the evidence and recovers, without claiming the cut was reproduced.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let flat = flatten_claim(&fs::read_to_string(root.join("SECURITY.md")).unwrap());
+    for needle in [
+        "sigkill cannot be held",
+        "not reproduced",
+        "it fails closed.",
+        "refuses every xudo request, the human path included",
+        "xudo does not repair it by itself.",
+        "sudo mv /var/lib/xudo/audit.jsonl /var/lib/xudo/audit.jsonl.damaged-",
+        "--against-journal",
+        "purging the package deletes /var/lib/xudo",
+    ] {
+        assert!(flat.contains(needle), "SECURITY.md: {needle}");
+    }
+    for overclaim in [
+        "repairs the tail",
+        "truncates the tail",
+        "reproduced a torn",
+    ] {
+        assert!(!flat.contains(overclaim), "SECURITY.md: {overclaim}");
     }
 }
 
@@ -654,4 +730,178 @@ fn the_approval_check_catches_permanent_claims_and_allows_the_beta_status() {
     assert!(!stale_shipped_feature_claim(
         "Passwordless execution is off by default and can be enabled by root."
     ));
+}
+
+/// The old invariant 3 promised that every human decision, `xudo watch`
+/// included, is made where the requester cannot answer it. A process of the
+/// requester's uid can open a pty in a new session and answer a watch prompt,
+/// so a sentence that promises that again is stale.
+fn stale_invariant_three_claim(flat: &str) -> bool {
+    [
+        "never from its stdin, stdout, or /dev/tty",
+        "narrower than invariant 3 reads",
+        "out-of-band watch approval",
+        "no agent can answer a human confirmation from its own terminal",
+        "or the optional xudo watch check on the human path) is decided",
+        "a reviewer must make human decisions outside the requesting process tree",
+        "a human decision is made where the requester cannot answer it",
+        "never a harness account or user",
+    ]
+    .iter()
+    .any(|claim| flat.contains(claim))
+}
+
+#[test]
+fn no_public_page_says_a_watch_approval_is_out_of_the_requesters_reach() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut pages = public_pages();
+    for file in [
+        "docs/man/xudo-rules.5",
+        "docs/man/ido.1",
+        "llms.txt",
+        "site/llms.txt",
+    ] {
+        let text = fs::read_to_string(root.join(file)).unwrap();
+        pages.push((file.to_owned(), flatten_claim(&text)));
+    }
+    for (file, flat) in pages {
+        assert!(!stale_invariant_three_claim(&flat), "{file}");
+    }
+}
+
+#[test]
+fn invariant_three_names_the_channels_the_agent_path_depends_on() {
+    for (file, flat) in public_pages() {
+        if ["howiwork.md", "SECURITY.md", "security.html"].contains(&file.as_str()) {
+            for needle in [
+                "never its stdin, stdout or /dev/tty, and never a uid it controls",
+                "the password the machine's own sudo asks of the reviewer or root (xudo never sees it; an enrolled harness account has no usable password)",
+                "a reviewer account that is never a harness account",
+                "root through the machine's own sudo",
+                "\"needs a human\" never resolves by itself; with no human, it does not run",
+                "optional extra on the human path, off by default",
+                "the agent path never depends on it",
+            ] {
+                assert!(flat.contains(needle), "{file}: {needle}");
+            }
+        }
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let how = flatten_claim(&fs::read_to_string(root.join("howiwork.md")).unwrap());
+    assert!(how.contains(
+        "a human decision the agent path depends on is made where the requester cannot answer it"
+    ));
+    assert!(how.contains("it does not claim to separate a same-uid requester"));
+}
+
+#[test]
+fn the_invariant_three_check_catches_the_old_overclaim() {
+    let old = flatten_claim(
+        "3. **A human decision is made where the requester cannot answer it.** Anything that \
+         needs a human (an `ido` entry, or the optional `xudo watch` check on the human path) is \
+         decided by the human on a channel the requesting process tree cannot answer: never \
+         from its stdin, stdout, or `/dev/tty`.",
+    );
+    assert!(stale_invariant_three_claim(&old));
+    assert!(stale_invariant_three_claim(&flatten_claim(
+        "a reviewer account that is never a harness account or user"
+    )));
+    assert!(stale_invariant_three_claim(&flatten_claim(
+        "a rule that requires confirmation also requires an out-of-band\nwatch approval"
+    )));
+    let new = flatten_claim(
+        "`xudo watch` (`confirm_human_path`) is an optional extra on the human path, off by \
+         default: it does not claim to separate a same-uid requester, and the agent path never \
+         depends on it.",
+    );
+    assert!(!stale_invariant_three_claim(&new));
+}
+
+/// The numbered invariant `n` of a document: its first line that starts
+/// with `n. **`.
+fn invariant(text: &str, n: u8) -> String {
+    let head = format!("{n}. **");
+    text.lines()
+        .find(|line| line.starts_with(&head))
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// The contributor rules (`CLAUDE.md`) are a local file, not in the
+/// repository. Where a checkout has one, its three invariants must say what
+/// `howiwork.md`'s say, word for word: neither may weaken them alone.
+#[test]
+fn the_invariants_in_howiwork_match_the_contributor_rules() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let how = fs::read_to_string(root.join("howiwork.md")).unwrap();
+    let rules = fs::read_to_string(root.join("CLAUDE.md")).unwrap_or_else(|_| {
+        eprintln!("CLAUDE.md is absent here: comparing howiwork.md with itself");
+        how.clone()
+    });
+    for n in 1..=3 {
+        let ours = invariant(&how, n);
+        assert!(ours.len() > 40, "howiwork.md has no invariant {n}");
+        assert_eq!(ours, invariant(&rules, n), "invariant {n}");
+    }
+}
+
+/// The session way was once "parsed and loaded" with "no start command". It
+/// is refused at load now; a page that still says it loads is stale.
+fn stale_session_way_claim(flat: &str) -> bool {
+    flat.split(['.', ';']).any(|sentence| {
+        sentence.contains("session")
+            && (sentence.contains("parsed and loaded")
+                || sentence.contains("no start command")
+                || sentence.contains("is parsed"))
+    })
+}
+
+#[test]
+fn no_public_page_says_the_session_way_loads() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut pages = public_pages();
+    for file in ["docs/man/xudo-rules.5", "llms.txt", "site/llms.txt"] {
+        let text = fs::read_to_string(root.join(file)).unwrap();
+        pages.push((file.to_owned(), flatten_claim(&text)));
+    }
+    for (file, flat) in &pages {
+        assert!(!stale_session_way_claim(flat), "{file}");
+    }
+    // The pages that describe the registry say it is refused, and why.
+    for (file, flat) in &pages {
+        if [
+            "howiwork.md",
+            "SECURITY.md",
+            "xudo.1",
+            "docs/man/xudo-rules.5",
+            "security.html",
+            "how-it-works.html",
+        ]
+        .contains(&file.as_str())
+        {
+            assert!(flat.contains("is refused at load"), "{file}");
+            assert!(
+                flat.contains("cannot be separated from the human at"),
+                "{file}"
+            );
+            assert!(
+                flat.contains("one person cannot review themselves"),
+                "{file}"
+            );
+        }
+    }
+    let rules = flatten_claim(&fs::read_to_string(root.join("docs/man/xudo-rules.5")).unwrap());
+    assert!(rules.contains(
+        "the session way is not supported: run the harness as a separate service account (xudo agent enrol)"
+    ));
+}
+
+#[test]
+fn the_session_way_check_catches_the_old_claim() {
+    assert!(stale_session_way_claim(&flatten_claim(
+        "The session way (a harness running in the human's own account) is parsed and\nloaded, but has no start command."
+    )));
+    assert!(!stale_session_way_claim(&flatten_claim(
+        "A registry entry with `way = \"session\"` is refused at load."
+    )));
 }

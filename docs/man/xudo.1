@@ -1,4 +1,4 @@
-.TH XUDO 1 "2026-11-27" "xudo 0.1.0-beta.2" "User Commands"
+.TH XUDO 1 "2026-11-30" "xudo 0.1.0-beta.3" "User Commands"
 .SH NAME
 xudo \- decide whether a privileged command runs as root
 .SH SYNOPSIS
@@ -493,8 +493,11 @@ The keys are
 (default true), and
 .BR use_pty ,
 which is compiled in as true and is refused if set.
-When enabled, a rule that requires confirmation also requires an out-of-band
-watch approval; the password alone does not satisfy it.
+When enabled, a rule that requires confirmation also requires a watch
+approval from another session and terminal; the password alone does not
+satisfy it. A process of the requester's own uid can answer that approval, so
+it is an extra check on the human path, not proof of a human, and the agent
+path never depends on it.
 The command marks security-relevant settings and says they are never
 settable from the environment.
 This binary does not read the environment for them.
@@ -714,14 +717,18 @@ and says
 .B disabled
 when the text is in place but that value turns the path off.
 .IP
-The shipped enrollment path uses a dedicated service account. The session way
-(a harness running in the human's own account) is parsed and loaded but has no
-start command. A session harness shares the human's uid: at
+The only enrollment path uses a dedicated service account. A registry entry
+with
+.B way = \(dqsession\(dq
+(a harness running in the human's own account) is refused at load, and the
+whole registry then fails closed. A harness sharing the human's uid cannot be
+separated from the human at
 .B kernel.yama.ptrace_scope=0
-a process of that uid can read a typed password,
+(a process of that uid can read a typed password, and
 .B xudo watch
-accepts a same-uid watcher on another tty, and a registry entry can name the
-human's account. Run harnesses as separate service accounts.
+accepts a same-uid watcher on another tty), and one person cannot review
+themselves. Run every harness as a separate service account
+.RB ( "xudo agent enrol" ).
 .IP
 .B \-\-agent\-path
 refuses while the live

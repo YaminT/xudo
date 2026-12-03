@@ -976,6 +976,113 @@ fn real_injection_payloads_never_reach_the_child_environment() {
     remove_snippet();
 }
 
+/// The real gate, started by a caller that blocked `SIGTERM` and `SIGCHLD`
+/// and ignored `SIGPIPE`, runs its granted program with an empty mask and
+/// `SIGPIPE` at its default.
+///
+/// Attack: a caller chooses the signal state a root program starts with.
+/// `sudo` hands the gate the caller's mask, and the gate (a Rust program)
+/// ignores `SIGPIPE` before `main`. Before beta.3 both reached the program:
+/// a root `cat` that SIGTERM could not reach, and that kept writing after its
+/// reader was gone. The program reads its own `/proc/self/status`.
+#[test]
+fn a_granted_program_starts_with_an_empty_mask_and_sigpipe_at_default() {
+    if !begin_root_test("a_granted_program_starts_with_an_empty_mask_and_sigpipe_at_default") {
+        return;
+    }
+    let _journal = install_everything();
+    let launcher = compile_signal_launcher();
+    let _launcher_guard = DeleteOnDrop(launcher.clone().into());
+    let test_rule = format!("{RULES_DIR}/90-test-signals.toml");
+    let _rule_guard = DeleteOnDrop(test_rule.clone().into());
+    root_file(
+        &test_rule,
+        format!(
+            "[[action]]\nid = \"{SIGNAL_ACTION}\"\ntier = \"diag-read\"\nexe = \"/usr/bin/cat\"\nargs = [{{ name = \"status\", matcher = {{ literal = \"/proc/self/status\" }} }}]\n"
+        )
+        .as_bytes(),
+        0o644,
+    );
+    let nonce = write_entry_for(
+        own_pin(),
+        0,
+        SIGNAL_ACTION,
+        "/usr/bin/cat",
+        vec!["/proc/self/status".to_owned()],
+    );
+
+    // The launcher execs the gate in place, so the gate's parent is this
+    // test, the pinned process.
+    let output = Command::new(&launcher)
+        .arg(GATE_AUTH)
+        .env_clear()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let status = String::from_utf8(output.stdout).unwrap();
+    let set = |key: &str| {
+        let line = status
+            .lines()
+            .find(|line| line.starts_with(key))
+            .unwrap_or_else(|| panic!("no {key} in {status}"));
+        u64::from_str_radix(line.trim_start_matches(key).trim(), 16).unwrap()
+    };
+    assert!(status.contains("Name:\tcat"), "{status}");
+    assert!(status.contains("Uid:\t0\t0\t0\t0"), "{status}");
+    assert_eq!(
+        set("SigBlk:"),
+        0,
+        "the caller's mask reached the program: {status}"
+    );
+    assert_eq!(
+        set("SigIgn:") & (1 << (13 - 1)),
+        0,
+        "SIGPIPE still ignored: {status}"
+    );
+    assert!(!entry_exists(&nonce), "the request was not consumed");
+    remove_snippet();
+}
+
+const SIGNAL_ACTION: &str = "xudo.test.signals";
+
+/// A launcher that blocks `SIGTERM` and `SIGCHLD`, ignores `SIGPIPE`, and
+/// execs its first argument in place. `std::process::Command` clears the mask
+/// and resets `SIGPIPE` in the child it starts, so a caller's signal state has
+/// to be built by a program of its own.
+fn compile_signal_launcher() -> String {
+    let source = format!("{AUDIT_DIR}/signal-launcher-{}.c", std::process::id());
+    let binary = format!("{AUDIT_DIR}/signal-launcher-{}", std::process::id());
+    let _source_guard = DeleteOnDrop(source.clone().into());
+    fs::write(
+        &source,
+        r"
+#include <signal.h>
+#include <unistd.h>
+
+int main(int argc, char **argv) {
+    sigset_t set;
+    if (argc < 2) return 126;
+    sigemptyset(&set);
+    sigaddset(&set, SIGTERM);
+    sigaddset(&set, SIGCHLD);
+    if (sigprocmask(SIG_BLOCK, &set, 0) != 0) return 125;
+    if (signal(SIGPIPE, SIG_IGN) == SIG_ERR) return 124;
+    execv(argv[1], argv + 1);
+    return 127;
+}
+",
+    )
+    .unwrap();
+    let compiled = Command::new("cc")
+        .args(["-o", &binary, &source])
+        .output()
+        .unwrap();
+    assert!(compiled.status.success(), "cc failed: {compiled:?}");
+    binary
+}
+
 fn compile_environment_payload(marker: &str) -> (String, String) {
     let payload_source = format!(
         r#"

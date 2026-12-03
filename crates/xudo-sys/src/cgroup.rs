@@ -940,20 +940,18 @@ pub fn service_record_name(label: &str) -> Option<String> {
     xudo_policy::valid_harness_label(label).then(|| format!("{SERVICE_RECORD_PREFIX}{label}"))
 }
 
-/// Whether `name` is a committed record name: `agent-<32 hex>` and
-/// `watch-<32 hex>` for a session scope, or `svc-<label>` for an enrolled
-/// service. `pending-*` names and anything else carry no authority.
+/// Whether `name` is a committed record name: `svc-<label>` for an enrolled
+/// service, or `watch-<32 hex>` for a watch scope. `agent-<32 hex>`, once a
+/// session scope's, is not one: the registry refuses the session way.
+/// `pending-*` names and anything else carry no authority.
 #[must_use]
 pub fn is_record_name(name: &str) -> bool {
     if let Some(label) = name.strip_prefix(SERVICE_RECORD_PREFIX) {
         return xudo_policy::valid_harness_label(label);
     }
-    let Some((kind, suffix)) = name.split_once('-') else {
-        return false;
-    };
-    (kind == "agent" || kind == "watch")
-        && suffix.len() == 32
-        && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
+    name.strip_prefix("watch-").is_some_and(|suffix| {
+        suffix.len() == 32 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
+    })
 }
 
 /// The cgroup directory under `xudo.slice` that a committed record name
@@ -1002,11 +1000,11 @@ pub fn scope_status(
     }
     for kind in [ScopeKind::Agent, ScopeKind::Watch] {
         let prefix = match kind {
-            ScopeKind::Agent => &["agent-", SERVICE_RECORD_PREFIX][..],
-            ScopeKind::Watch => &["watch-"][..],
+            ScopeKind::Agent => SERVICE_RECORD_PREFIX,
+            ScopeKind::Watch => "watch-",
         };
         for record_name in calls.scope_names()? {
-            if !prefix.iter().any(|prefix| record_name.starts_with(prefix)) {
+            if !record_name.starts_with(prefix) {
                 continue;
             }
             let Some(name) = unit_dir_name(&record_name) else {
@@ -1121,7 +1119,9 @@ mod tests {
         }
     }
 
-    const AGENT_RECORD_NAME: &str = "agent-0123456789abcdef0123456789abcdef";
+    const AGENT_RECORD_NAME: &str = "svc-codex";
+    const AGENT_UNIT: &str = "xudo-agent@codex.service";
+    const STRAY_SCOPE_RECORD: &str = "agent-0123456789abcdef0123456789abcdef";
     const WATCH_RECORD_NAME: &str = "watch-0123456789abcdef0123456789abcdef";
 
     fn record(kind: &str, cgroup_id: u64) -> Vec<u8> {
@@ -1147,7 +1147,7 @@ mod tests {
         } else {
             WATCH_RECORD_NAME
         };
-        let name = format!("{record_name}.scope");
+        let name = unit_dir_name(record_name).unwrap();
         let mut fake = FakeCgroup::path_result(
             Err(error(rustix::io::Errno::NOTTY)),
             "0::/xudo.slice/placeholder.scope\n",
@@ -1345,15 +1345,7 @@ mod tests {
         std::fs::create_dir_all(&missing_slice).unwrap();
         let mut host = fixture_host();
         host.root = open_dir(&missing_slice);
-        assert!(
-            imp::scope_facts(
-                &host,
-                "agent-0123456789abcdef0123456789abcdef.scope",
-                1,
-                true
-            )
-            .is_err()
-        );
+        assert!(imp::scope_facts(&host, AGENT_UNIT, 1, true).is_err());
         std::fs::remove_dir_all(missing_slice).unwrap();
     }
 
@@ -1367,14 +1359,9 @@ mod tests {
                 .contains(&AGENT_RECORD_NAME.to_owned())
         );
         assert!(
-            CgroupCalls::scope_facts(
-                &host,
-                "agent-0123456789abcdef0123456789abcdef.scope",
-                fixture_scope_inode(),
-                false,
-            )
-            .unwrap()
-            .is_some()
+            CgroupCalls::scope_facts(&host, AGENT_UNIT, fixture_scope_inode(), false,)
+                .unwrap()
+                .is_some()
         );
     }
 
@@ -1405,9 +1392,7 @@ mod tests {
         let fixture = PathBuf::from("/tmp").join(format!("xudo-e1-cgroup-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&fixture);
         let root_path = fixture.join("cgroup");
-        let scope_dir = root_path
-            .join("xudo.slice")
-            .join("agent-0123456789abcdef0123456789abcdef.scope");
+        let scope_dir = root_path.join("xudo.slice").join(AGENT_UNIT);
         std::fs::create_dir_all(&scope_dir).unwrap();
         std::fs::write(root_path.join("xudo.slice/cgroup.procs"), b"").unwrap();
         std::fs::write(
@@ -1420,12 +1405,12 @@ mod tests {
             &scope_dir,
             root_path
                 .join("xudo.slice")
-                .join("agent-ffffffffffffffffffffffffffffffff.scope"),
+                .join("xudo-agent@other.service"),
         )
         .unwrap();
         let mut host = fixture_host();
         host.root = open_dir(&root_path);
-        let name = "agent-0123456789abcdef0123456789abcdef.scope";
+        let name = AGENT_UNIT;
         let id = std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&scope_dir).unwrap());
         let facts = imp::scope_facts(&host, name, id, true).unwrap().unwrap();
         assert_eq!(facts.processes.len(), 1);
@@ -1461,15 +1446,7 @@ mod tests {
         assert_eq!(process.0, std::process::id());
         assert!(process.1 > 0);
         assert!(imp::read_starttime(u32::MAX).is_err());
-        assert!(
-            imp::scope_facts(
-                &host,
-                "agent-ffffffffffffffffffffffffffffffff.scope",
-                id,
-                true
-            )
-            .is_err()
-        );
+        assert!(imp::scope_facts(&host, "xudo-agent@other.service", id, true).is_err());
         std::fs::write(scope_dir.join("cgroup.procs"), b"not-a-pid\n").unwrap();
         assert!(imp::scope_facts(&host, name, id, true).is_err());
         // Another user's scope that is broken is skipped before its files are
@@ -1493,11 +1470,7 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        assert!(
-            imp::read_record(&host, "agent-ffffffffffffffffffffffffffffffff")
-                .unwrap()
-                .is_none()
-        );
+        assert!(imp::read_record(&host, "svc-other").unwrap().is_none());
         let untrusted = HostCgroup {
             root: host.root,
             test_records: host.test_records,
@@ -1506,17 +1479,12 @@ mod tests {
         };
         assert!(!imp::test_mode(&untrusted));
         assert!(
-            imp::scope_facts(
-                &untrusted,
-                "agent-0123456789abcdef0123456789abcdef.scope",
-                fixture_scope_inode(),
-                true
-            )
-            .unwrap()
-            .is_none()
+            imp::scope_facts(&untrusted, AGENT_UNIT, fixture_scope_inode(), true)
+                .unwrap()
+                .is_none()
         );
         // The host reports what it saw; scope_status judges the ownership.
-        let file = imp::read_record(&untrusted, "agent-0123456789abcdef0123456789abcdef")
+        let file = imp::read_record(&untrusted, AGENT_RECORD_NAME)
             .unwrap()
             .unwrap();
         assert_ne!(file.owner, 0);
@@ -1603,7 +1571,7 @@ mod tests {
     fn a_scope_that_is_not_the_peers_is_never_read() {
         // Inode first: this scope's record is unreadable, and still no error.
         let host = fixture_host();
-        let name = format!("{AGENT_RECORD_NAME}.scope");
+        let name = AGENT_UNIT.to_owned();
         let id = fixture_scope_inode();
         assert!(
             imp::scope_facts(&host, &name, id.wrapping_add(1), true)
@@ -1620,7 +1588,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut host = fixture_host();
         host.test_records = Some(open_dir(&dir));
-        let name = format!("{AGENT_RECORD_NAME}.scope");
+        let name = AGENT_UNIT.to_owned();
         let facts = imp::scope_facts(&host, &name, fixture_scope_inode(), false)
             .unwrap()
             .unwrap();
@@ -1659,7 +1627,7 @@ mod tests {
     fn fixture_scope_inode() -> u64 {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/cgroup/xudo.slice")
-            .join(format!("{AGENT_RECORD_NAME}.scope"));
+            .join(AGENT_UNIT);
         std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(path).unwrap())
     }
 
@@ -1989,12 +1957,11 @@ mod tests {
     #[test]
     fn pinned_host_scope_reads_directory_files_and_committed_record() {
         let host = fixture_host();
-        let name = format!("{AGENT_RECORD_NAME}.scope");
+        let name = AGENT_UNIT.to_owned();
         let facts = imp::scope_facts(&host, &name, fixture_scope_inode(), false)
             .unwrap()
             .unwrap();
-        let expected_record =
-            include_bytes!("../tests/fixtures/sessions/agent-0123456789abcdef0123456789abcdef");
+        let expected_record = include_bytes!("../tests/fixtures/sessions/svc-codex");
         assert!(facts.cgroup2);
         assert!(facts.populated);
         assert_eq!(facts.record.as_deref(), Some(expected_record.as_slice()));
@@ -2019,14 +1986,9 @@ mod tests {
                 .is_none()
         );
         assert!(
-            imp::scope_facts(
-                &host,
-                "agent-ffffffffffffffffffffffffffffffff.scope",
-                1,
-                true
-            )
-            .unwrap()
-            .is_none()
+            imp::scope_facts(&host, "xudo-agent@other.service", 1, true)
+                .unwrap()
+                .is_none()
         );
         assert!(imp::cgroup_inode(&host, "/../outside").is_err());
         assert!(imp::cgroup_inode(&host, "relative").is_err());
@@ -2179,7 +2141,7 @@ mod tests {
     #[test]
     fn a_failure_at_any_step_of_a_host_walk_is_closed() {
         let host = fixture_host();
-        let name = format!("{AGENT_RECORD_NAME}.scope");
+        let name = AGENT_UNIT.to_owned();
         every_step_failing(&|| imp::scope_names(&host).map(drop));
         every_step_failing(&|| imp::read_record(&host, AGENT_RECORD_NAME).map(drop));
         every_step_failing(&|| imp::cgroup_inode(&host, &format!("/xudo.slice/{name}")).map(drop));
@@ -2236,7 +2198,7 @@ mod tests {
             test_force_cgroup2: false,
         };
         assert!(imp::cgroup_inode(&host, "/xudo.slice").is_err());
-        assert!(imp::scope_facts(&host, &format!("{AGENT_RECORD_NAME}.scope"), 1, true).is_err());
+        assert!(imp::scope_facts(&host, AGENT_UNIT, 1, true).is_err());
         std::fs::remove_dir_all(tmp).unwrap();
     }
 
@@ -2270,12 +2232,22 @@ mod tests {
     #[test]
     fn record_names_need_a_kind_a_dash_and_32_hex_digits() {
         let hex = "0123456789abcdef0123456789ABCDEF";
-        assert!(is_record_name(&format!("agent-{hex}")));
         assert!(is_record_name(&format!("watch-{hex}")));
         assert!(!is_record_name(&format!("pending-{hex}")));
         assert!(!is_record_name("nodash"));
-        assert!(!is_record_name("agent-short"));
-        assert!(!is_record_name(&format!("agent-{}g", &hex[..31])));
+        assert!(!is_record_name("watch-short"));
+        assert!(!is_record_name(&format!("watch-{}g", &hex[..31])));
+    }
+
+    #[test]
+    fn a_session_scope_record_name_is_no_record_name() {
+        // `agent-<32 hex>` named a session scope's record. The registry
+        // refuses the session way, so the name carries nothing, however well
+        // formed: no record is read for it and no unit directory maps to it.
+        let hex = "0123456789abcdef0123456789ABCDEF";
+        assert!(!is_record_name(&format!("agent-{hex}")));
+        assert!(!is_record_name(STRAY_SCOPE_RECORD));
+        assert_eq!(unit_dir_name(STRAY_SCOPE_RECORD), None);
     }
 
     #[test]
@@ -2324,7 +2296,6 @@ mod tests {
     fn a_record_name_maps_to_one_unit_directory_and_back() {
         let hex = "0123456789abcdef0123456789abcdef";
         for (record, dir) in [
-            (format!("agent-{hex}"), format!("agent-{hex}.scope")),
             (format!("watch-{hex}"), format!("watch-{hex}.scope")),
             (
                 "svc-codex".to_owned(),
@@ -2351,6 +2322,7 @@ mod tests {
             "user@1000.service",
             "xudo-agent@codex",
             "agent-0123456789abcdef0123456789abcdef.service",
+            "agent-0123456789abcdef0123456789abcdef.scope",
             "watch-short.scope",
             "",
         ] {
@@ -2362,10 +2334,7 @@ mod tests {
     fn a_live_service_unit_with_a_record_is_an_agent_scope() {
         let mut fake = scope_fake("agent", 1, 1, 0, 0o100_644, true, vec![], true);
         fake.names = vec!["svc-codex".to_owned()];
-        let facts = fake
-            .scopes
-            .remove(&format!("{AGENT_RECORD_NAME}.scope"))
-            .unwrap();
+        let facts = fake.scopes.remove(AGENT_UNIT).unwrap();
         fake.scopes
             .insert("xudo-agent@codex.service".to_owned(), facts);
         let parse = |bytes: &[u8], name: &str| {
@@ -2382,10 +2351,7 @@ mod tests {
     fn a_unit_under_the_slice_without_a_record_is_unattested() {
         let mut fake = scope_fake("agent", 1, 1, 0, 0o100_644, true, vec![], false);
         fake.names = vec!["svc-codex".to_owned()];
-        let facts = fake
-            .scopes
-            .remove(&format!("{AGENT_RECORD_NAME}.scope"))
-            .unwrap();
+        let facts = fake.scopes.remove(AGENT_UNIT).unwrap();
         fake.scopes
             .insert("xudo-agent@codex.service".to_owned(), facts);
         let parse = |_: &[u8], _: &str| None;
@@ -2467,9 +2433,63 @@ mod tests {
     }
 
     #[test]
+    fn a_stray_session_scope_record_is_unattested_whatever_it_says() {
+        // Attack: root once left `agent-<hex>` in the record directory, its
+        // scope is live, root-owned and populated, and its record would pass
+        // any parser. The attestor never reads it: no scope, so no agent.
+        let mut fake = scope_fake("agent", 1, 1, 0, 0o100_644, true, vec![(42, 73)], true);
+        let facts = fake.scopes.values().next().cloned().unwrap();
+        fake.scopes.clear();
+        fake.scopes
+            .insert(format!("{STRAY_SCOPE_RECORD}.scope"), facts);
+        fake.names = vec![STRAY_SCOPE_RECORD.to_owned()];
+        let accept_anything = |_: &[u8], _: &str| {
+            Some(RecordIdentity {
+                kind: ScopeKind::Agent,
+                uid: 1000,
+                current_boot: true,
+                live: true,
+                process: (42, 73),
+                cgroup_id: 1,
+            })
+        };
+        assert!(accept_anything(b"", "").is_some());
+        assert!(
+            scope_status(&fake, 1, 1000, &accept_anything)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_host_never_lists_or_opens_a_stray_session_scope() {
+        // The fixture holds both a record and a scope directory under the
+        // old session name: neither is listed, and the directory is not read.
+        let host = fixture_host();
+        let names = imp::scope_names(&host).unwrap();
+        assert!(names.contains(&AGENT_RECORD_NAME.to_owned()));
+        assert!(!names.contains(&STRAY_SCOPE_RECORD.to_owned()));
+        assert!(
+            imp::scope_facts(
+                &host,
+                &format!("{STRAY_SCOPE_RECORD}.scope"),
+                fixture_scope_inode(),
+                false
+            )
+            .unwrap()
+            .is_none()
+        );
+    }
+
+    #[test]
     fn a_name_that_is_not_a_committed_record_name_is_never_a_scope() {
         let mut fake = scope_fake("agent", 1, 1, 0, 0o100_644, true, vec![(42, 73)], true);
-        fake.names = vec![format!("agent-{}", "g".repeat(32)), "agent-1".to_owned()];
+        fake.names = vec![
+            format!("agent-{}", "g".repeat(32)),
+            "agent-1".to_owned(),
+            STRAY_SCOPE_RECORD.to_owned(),
+        ];
         assert!(
             scope_status(&fake, 1, 1000, &parse_record)
                 .unwrap()

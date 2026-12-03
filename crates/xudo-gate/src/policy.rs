@@ -17,6 +17,72 @@ pub const FREEZE_FILE: &str = "/var/lib/xudo/frozen";
 /// The state directory the freeze markers live in.
 pub const FREEZE_DIR: &str = "/var/lib/xudo";
 
+/// The host group database, read only while the harness registry faults.
+pub const GROUP_FILE: &str = "/etc/group";
+/// The largest group database the gate reads.
+pub const MAX_GROUP_BYTES: usize = 1 << 20;
+/// The group every enrolled harness account joins.
+const AGENT_GROUP: &[u8] = b"xudo-agent";
+
+/// Whether `uid` may be a harness account, judged without the registry: a
+/// member of the `xudo-agent` group, listed on its line (or on any line with
+/// its gid) or with it as the primary group in `passwd`. Used only while the
+/// registry faults, when the registry cannot name the accounts. Anything that
+/// cannot be settled (no uid, no group file, no `xudo-agent` line, a gid that
+/// is not a number) answers yes: a fault may only withhold.
+#[must_use]
+pub fn agent_group_member(uid: Option<u32>, passwd: &str, group: Option<&[u8]>) -> bool {
+    let (Some(uid), Some(group)) = (uid, group) else {
+        return true;
+    };
+    let lines: Vec<Vec<&[u8]>> = group
+        .split(|byte| *byte == b'\n')
+        .map(|line| line.split(|byte| *byte == b':').collect())
+        .collect();
+    let gid_of = |fields: &Vec<&[u8]>| -> Option<u32> {
+        std::str::from_utf8(fields.get(2)?).ok()?.parse().ok()
+    };
+    let mut gids = Vec::new();
+    for fields in lines
+        .iter()
+        .filter(|fields| fields.first() == Some(&AGENT_GROUP))
+    {
+        let Some(gid) = gid_of(fields) else {
+            return true;
+        };
+        gids.push(gid);
+    }
+    if gids.is_empty() {
+        return true;
+    }
+    // Every name `uid` has in passwd, and whether one has the group as its
+    // primary group.
+    let mut names = Vec::new();
+    for fields in passwd
+        .lines()
+        .map(|line| line.split(':').collect::<Vec<_>>())
+    {
+        if fields.get(2).and_then(|field| field.parse::<u32>().ok()) != Some(uid) {
+            continue;
+        }
+        let primary = fields.get(3).and_then(|field| field.parse::<u32>().ok());
+        if primary.is_some_and(|gid| gids.contains(&gid)) {
+            return true;
+        }
+        names.extend(fields.first().map(|name| name.as_bytes()));
+    }
+    lines
+        .iter()
+        .filter(|fields| gid_of(fields).is_some_and(|gid| gids.contains(&gid)))
+        .flat_map(|fields| {
+            fields
+                .get(3)
+                .into_iter()
+                .flat_map(|list| list.split(|byte| *byte == b','))
+        })
+        .any(|member| names.contains(&member))
+}
+
 /// The marker one uid's freeze is published under: root's is the global
 /// `frozen`, anyone else's covers that uid's agents only. The name is built
 /// from a number, never from anything the caller wrote.
@@ -330,6 +396,56 @@ fn queue_ttl_seconds(value: &Value) -> u64 {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::panic)]
+
+    const AGENT_PASSWD: &str = "agent:x:1000:1000::/home/agent:/bin/sh\n\
+                                bot:x:1002:990::/home/bot:/bin/sh\n\
+                                alias:x:1000:1000::/home/agent:/bin/sh\n\
+                                alice:x:1001:1001::/home/alice:/bin/sh\n";
+
+    #[test]
+    fn an_agent_group_member_is_found_by_listing_alias_or_primary_group() {
+        let listed = b"root:x:0:\nxudo-agent:x:990:agent\n";
+        assert!(agent_group_member(Some(1000), AGENT_PASSWD, Some(listed)));
+        assert!(!agent_group_member(Some(1001), AGENT_PASSWD, Some(listed)));
+        // Listed under a second name for the same uid.
+        let alias = b"xudo-agent:x:990:alias\n";
+        assert!(agent_group_member(Some(1000), AGENT_PASSWD, Some(alias)));
+        // `groupadd -o`: another name for the same gid lists the member.
+        let twin = b"xudo-agent:x:990:\ntwin:x:990:agent\nother:x:991:alice\n";
+        assert!(agent_group_member(Some(1000), AGENT_PASSWD, Some(twin)));
+        assert!(!agent_group_member(Some(1001), AGENT_PASSWD, Some(twin)));
+        // The agent group as the primary group.
+        assert!(agent_group_member(Some(1002), AGENT_PASSWD, Some(twin)));
+        // A uid with no account at all is in no group.
+        assert!(!agent_group_member(Some(4242), AGENT_PASSWD, Some(listed)));
+    }
+
+    #[test]
+    fn an_agent_group_that_cannot_be_judged_counts_everyone_in() {
+        let listed: &[u8] = b"xudo-agent:x:990:agent\n";
+        assert!(agent_group_member(None, AGENT_PASSWD, Some(listed)));
+        assert!(agent_group_member(Some(1001), AGENT_PASSWD, None));
+        assert!(agent_group_member(
+            Some(1001),
+            AGENT_PASSWD,
+            Some(b"root:x:0:\n")
+        ));
+        assert!(agent_group_member(
+            Some(1001),
+            AGENT_PASSWD,
+            Some(b"xudo-agent:x:nine:\n")
+        ));
+        assert!(agent_group_member(
+            Some(1001),
+            AGENT_PASSWD,
+            Some(b"xudo-agent\n")
+        ));
+        assert!(agent_group_member(
+            Some(1001),
+            AGENT_PASSWD,
+            Some(b"xudo-agent:x:\xff:\n")
+        ));
+    }
 
     use super::*;
 

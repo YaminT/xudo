@@ -19,7 +19,11 @@ fn begin_root_test(test: &str) -> bool {
 }
 
 fn named(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("root-gate-invocations");
+    // One directory per build: a link an earlier build left is a stale gate.
+    let inode = std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(GATE).unwrap());
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("root-gate-invocations")
+        .join(inode.to_string());
     std::fs::create_dir_all(&dir).unwrap();
     let link = dir.join(name);
     match std::fs::hard_link(GATE, &link) {

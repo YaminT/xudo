@@ -10,6 +10,25 @@ remove | deconfigure)
     deb-systemd-invoke stop xudod.socket xudo-pasban.timer xudo-pasban.service >/dev/null || true
     # Enrolled agents go with the package: their records are voided by ExecStopPost.
     if [ -d /run/systemd/system ]; then systemctl stop 'xudo-agent@*.service' >/dev/null 2>&1 || true; fi
+    # And disabled, so no link to a unit file about to vanish stays behind:
+    # the instance's only enablement is its WantedBy= link, which is removed
+    # here directly. postrm reloads systemd.
+    for link in /etc/systemd/system/*.wants/xudo-agent@*.service; do
+        if [ -L "$link" ]; then rm -f "$link"; fi
+    done
+    # What `xudo agent enrol` wrote stays: say so, and how to clear it.
+    labels=
+    for entry in /etc/xudo/harnesses.d/*.toml; do
+        [ -f "$entry" ] || continue
+        name=${entry##*/}
+        labels="$labels ${name%.toml}"
+    done
+    if [ -n "$labels" ]; then
+        printf 'xudo: enrolled harnesses kept:%s. Their units are stopped and disabled.
+' "$labels" >&2
+        printf '%s
+' 'xudo: their drop-ins and registry entries stay until `apt purge xudo`; their accounts, credentials files and group memberships stay. Next time remove each with `sudo xudo agent remove <label>` first.' >&2
+    fi
     deb-systemd-helper disable xudod.socket >/dev/null || true
     deb-systemd-helper disable xudo-pasban.timer >/dev/null || true
     ;;
