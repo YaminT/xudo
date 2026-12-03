@@ -417,6 +417,52 @@ fn rust_doc_comment_check_catches_stale_claims_and_allows_current_wording() {
 }
 
 #[test]
+fn public_docs_reject_an_invariant_pasted_into_the_queue_description() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut pages = public_pages();
+    for file in [
+        "llms.txt",
+        "site/llms.txt",
+        "AGENTS.md",
+        "docs/man/ido.1",
+        "docs/man/ido-queue.5",
+        "docs/man/xudo-rules.5",
+    ] {
+        pages.push((
+            file.to_owned(),
+            fs::read_to_string(root.join(file)).unwrap(),
+        ));
+    }
+    for (file, text) in pages {
+        let flat = flatten_claim(&text);
+        for fragment in [
+            "an ask-human entry is the human decisions",
+            "xudo watch root-held ask-human entries",
+        ] {
+            assert!(!flat.contains(fragment), "{file}: {fragment}");
+        }
+    }
+    let security = flatten_claim(&fs::read_to_string(root.join("SECURITY.md")).unwrap());
+    assert_eq!(
+        security
+            .matches("the human decisions the agent path depends on are made")
+            .count(),
+        1
+    );
+    assert!(security.contains(
+        "an ask-human entry is decided by a configured reviewer account that is never a harness account. root-held ask-human entries"
+    ));
+    assert!(
+        security
+            .contains("root-held ask-human entries are written by the broker and read through it")
+    );
+    assert!(security.contains(
+        "the requester can see its own entry but cannot edit, claim, release, or answer it"
+    ));
+    assert!(security.contains("the reviewer rechecks policy and enters the host backend's password before a queued command runs"));
+}
+
+#[test]
 fn public_docs_pin_correct_queue_freeze_session_and_audit_limits() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let how = fs::read_to_string(root.join("howiwork.md")).unwrap();

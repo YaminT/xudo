@@ -18,7 +18,15 @@ All notable changes to xudo are documented here. This project follows
   for a reviewer, or is denied.
 - Not in this release: the session way (a harness in the human's own
   account), an attach mode for a running harness, Landlock confinement, and
-  an external security audit.
+  an external security audit. A `way = "session"` registry entry is refused
+  at load and the whole registry fails closed.
+- The agent path requires `kernel.yama.ptrace_scope` 1 or more. A package
+  upgrade turns the path off; root must explicitly opt in again.
+- The gate holds catchable signals while deciding and writing audit records;
+  a granted program starts with an empty signal mask and `SIGPIPE` at its
+  default action. `SIGKILL` can still cut an audit record: later requests
+  fail closed until an operator preserves the damaged log and starts a new
+  chain. See `SECURITY.md` for the residual risk and recovery steps.
 
 ### Breaking
 

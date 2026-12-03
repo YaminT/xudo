@@ -86,13 +86,9 @@ host configuration responsibility.
   and argument length, but no later arguments and no digest. A process can
   rewrite its title, and a failed read is recorded as `unavailable`. Hints
   never change an authorization decision.
-- An `ask-human` entry is The human decisions the agent path depends on are made where the requester
-cannot answer them: never its stdin, stdout or `/dev/tty`, and never a uid it
-controls. These are the password the machine's own `sudo` asks of the reviewer
-or root (xudo never sees it; an enrolled harness account has no usable
-password), a reviewer account that is never a harness account, and root
-through the machine's own `sudo`. "Needs a human" never resolves by itself;
-with no human, it does not run. `xudo watch` Root-held `ask-human` entries are written by the broker and read through it;
+- An `ask-human` entry is decided by a configured reviewer account that is
+  never a harness account. Root-held `ask-human` entries are written by the
+  broker and read through it;
   the requester can see its own entry but cannot edit, claim, release, or
   answer it. `ido` asks the broker to release or run an entry; it does not
   rewrite queue files. The reviewer rechecks policy and enters the host
