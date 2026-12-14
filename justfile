@@ -377,6 +377,11 @@ deb:
 deb-test: deb
     ci/deb/run.sh {{musl_triple}}
 
+# Per-crate code size of the shipped binaries (an unstripped build in target/size),
+# to see where a size budget (packaging/deb/size-budget) is spent. A report, not a gate.
+size:
+    ci/size/report.sh {{musl_triple}}
+
 # The upgrade users really do: the PUBLISHED v0.1.0-beta.2 .deb, its SHA256SUMS
 # entry and its cosign bundle verified with the README's identity, installed in
 # Debian 13, Ubuntu 24.04 and 26.04 under systemd, used by a group member, then
