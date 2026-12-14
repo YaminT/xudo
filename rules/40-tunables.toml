@@ -1,5 +1,10 @@
 # T4 · sys-tunable — writes kernel tunables, from an enumeration only.
 #
+# sysctl -w reads every operand as one name=value (procps-ng 4.0.4 on Debian 13,
+# Ubuntu 24.04 and 26.04: a separate value prints "invalid syntax" and writes
+# nothing), so the rule matches that one operand: the fixed key, "=", then an
+# integer in range.
+#
 # The sysctl namespace is not uniformly risky. A handful of keys are ordinary
 # capacity limits that a developer legitimately needs; a different handful are
 # code-execution primitives (kernel.core_pattern is a program specification,
@@ -18,8 +23,7 @@ exe = "/usr/sbin/sysctl"
 args = [
   { name = "quiet", matcher = { literal = "-q" } },
   { name = "write", matcher = { literal = "-w" } },
-  { name = "key", matcher = { literal = "vm.max_map_count" } },
-  { name = "value", matcher = { int-range = { lo = 65530, hi = 2147483647 } } },
+  { name = "assignment", matcher = { int-range = { prefix = "vm.max_map_count=", lo = 65530, hi = 2147483647 } } },
 ]
 
 [[action]]
@@ -29,8 +33,7 @@ exe = "/usr/sbin/sysctl"
 args = [
   { name = "quiet", matcher = { literal = "-q" } },
   { name = "write", matcher = { literal = "-w" } },
-  { name = "key", matcher = { literal = "fs.inotify.max_user_watches" } },
-  { name = "value", matcher = { int-range = { lo = 8192, hi = 1048576 } } },
+  { name = "assignment", matcher = { int-range = { prefix = "fs.inotify.max_user_watches=", lo = 8192, hi = 1048576 } } },
 ]
 
 [[action]]
@@ -51,12 +54,12 @@ args = [
 # Tests run by `xudo check` and by the build.
 
 [[test]]
-argv = ["/usr/sbin/sysctl", "-q", "-w", "vm.max_map_count", "262144"]
+argv = ["/usr/sbin/sysctl", "-q", "-w", "vm.max_map_count=262144"]
 expect = "allow"
 action = "xudo.sysctl.max-map-count"
 
 [[test]]
-argv = ["/usr/sbin/sysctl", "-q", "-w", "fs.inotify.max_user_watches", "524288"]
+argv = ["/usr/sbin/sysctl", "-q", "-w", "fs.inotify.max_user_watches=524288"]
 expect = "allow"
 action = "xudo.sysctl.inotify-watches"
 
@@ -66,11 +69,11 @@ expect = "allow"
 action = "xudo.time.set-ntp"
 
 [[test]]
-argv = ["/usr/sbin/sysctl", "-q", "-w", "vm.max_map_count", "100"]
+argv = ["/usr/sbin/sysctl", "-q", "-w", "vm.max_map_count=100"]
 expect = "deny"
 reason = "near miss: below the range the rule allows"
 
 [[test]]
-argv = ["/usr/sbin/sysctl", "-q", "-w", "kernel.core_pattern", "|/tmp/x"]
+argv = ["/usr/sbin/sysctl", "-q", "-w", "kernel.core_pattern=|/tmp/x"]
 expect = "deny"
 reason = "no rule accepts core_pattern, which is a program specification"

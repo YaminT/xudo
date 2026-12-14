@@ -94,7 +94,7 @@ exit 17
   "action": "xudo.pkg.remove",
 exit 18
 
-# /usr/sbin/sysctl -q -w vm.max_map_count 262144
+# /usr/sbin/sysctl -q -w vm.max_map_count=262144
   "verdict": "allow",
   "denial": null,
   "action": "xudo.sysctl.max-map-count",

@@ -329,8 +329,15 @@ pub enum Matcher {
     Literal(String),
     /// Exactly one of these byte strings.
     OneOf(Vec<String>),
-    /// A base-10 integer within an inclusive range.
+    /// A base-10 integer within an inclusive range, optionally after a fixed
+    /// prefix in the same argument (`vm.max_map_count=` then `262144`).
     IntRange {
+        /// Bytes the argument must start with; the integer follows them.
+        ///
+        /// For a tool that reads one `key=value` operand. The value is parsed
+        /// strictly, so a second `=` (`k=1=2`) is never an integer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prefix: Option<String>,
         /// Lowest accepted value.
         lo: i64,
         /// Highest accepted value.
@@ -359,7 +366,10 @@ impl Matcher {
         match self {
             Self::Literal(want) => bytes == want.as_bytes(),
             Self::OneOf(options) => options.iter().any(|o| bytes == o.as_bytes()),
-            Self::IntRange { lo, hi } => parse_i64(bytes).is_some_and(|v| v >= *lo && v <= *hi),
+            Self::IntRange { prefix, lo, hi } => bytes
+                .strip_prefix(prefix.as_deref().unwrap_or_default().as_bytes())
+                .and_then(parse_i64)
+                .is_some_and(|v| v >= *lo && v <= *hi),
             Self::PathUnder { prefix } => path_is_under(bytes, prefix.as_bytes()),
             Self::Name(kind) => kind.accepts(bytes),
             Self::Pattern(p) => p.accepts(bytes),
@@ -371,7 +381,18 @@ impl Matcher {
         match self {
             Self::Literal(want) => format!("literal {want:?}"),
             Self::OneOf(options) => format!("one of {options:?}"),
-            Self::IntRange { lo, hi } => format!("integer in {lo}..={hi}"),
+            Self::IntRange {
+                prefix: None,
+                lo,
+                hi,
+            } => format!("integer in {lo}..={hi}"),
+            Self::IntRange {
+                prefix: Some(prefix),
+                lo,
+                hi,
+            } => {
+                format!("{prefix:?} then an integer in {lo}..={hi}")
+            }
             Self::PathUnder { prefix } => format!("path under {prefix:?}"),
             Self::Name(kind) => format!("{kind:?}"),
             Self::Pattern(p) => format!("pattern {:?}", p.source()),
@@ -389,7 +410,8 @@ impl Matcher {
         match self {
             Self::Literal(want) => vec![Arg::from(want.as_str())],
             Self::OneOf(options) => options.iter().map(|o| Arg::from(o.as_str())).collect(),
-            Self::IntRange { lo, hi } => {
+            Self::IntRange { prefix, lo, hi } => {
+                let head = prefix.as_deref().unwrap_or_default();
                 // `parse_i64` never yields `i64::MIN`, so the lowest value a
                 // range can accept is `-i64::MAX`. Two ranges that intersect
                 // share the larger of their floors; a range that reaches zero
@@ -398,7 +420,7 @@ impl Matcher {
                 [floor, floor.max(0)]
                     .into_iter()
                     .filter(|value| value <= hi)
-                    .map(|value| Arg::new(value.to_string()))
+                    .map(|value| Arg::new(format!("{head}{value}")))
                     .collect()
             }
             Self::PathUnder { prefix } => {
@@ -453,6 +475,9 @@ pub(crate) fn meet(a: &Matcher, b: &Matcher) -> Meet {
 fn exhausts(a: &Matcher, b: &Matcher) -> bool {
     use Matcher::{IntRange, Literal, Name, OneOf, PathUnder, Pattern};
 
+    if let Some(settled) = prefixed_range_settles(a, b) {
+        return settled;
+    }
     match (a, b) {
         // A finite matcher's probes are everything it accepts.
         (Literal(_) | OneOf(_), _)
@@ -473,6 +498,47 @@ fn exhausts(a: &Matcher, b: &Matcher) -> bool {
         // Two name kinds are compared through representatives only, and a
         // pattern not at all: failing the probes proves nothing.
         (Name(_), Name(_)) | (Pattern(_), _) | (_, Pattern(_)) => false,
+    }
+}
+
+/// Whether a prefixed range settles a pair that shares no probe: `Some(true)`
+/// for disjoint, `Some(false)` for undecided, `None` when it has no say.
+///
+/// Equal prefixes: the probes decide, as for plain ranges. Prefixes that
+/// neither start the other differ at a byte inside both, so no argument starts
+/// with both. A plain range holds only digits and `-`, so a prefix with any
+/// other byte excludes it. A prefix against a name or a path is left
+/// undecided: the report then shows a possible overlap rather than hiding one.
+fn prefixed_range_settles(a: &Matcher, b: &Matcher) -> Option<bool> {
+    use Matcher::{IntRange, Name, PathUnder};
+
+    match (a, b) {
+        (IntRange { prefix: pa, .. }, IntRange { prefix: pb, .. }) => {
+            let (pa, pb) = (
+                pa.as_deref().unwrap_or_default(),
+                pb.as_deref().unwrap_or_default(),
+            );
+            let plain = |s: &str| s.bytes().all(|c| c.is_ascii_digit() || c == b'-');
+            Some(match (pa.is_empty(), pb.is_empty()) {
+                (true, true) => true,
+                (true, false) => !plain(pb),
+                (false, true) => !plain(pa),
+                (false, false) => pa == pb || !(pa.starts_with(pb) || pb.starts_with(pa)),
+            })
+        }
+        (
+            IntRange {
+                prefix: Some(p), ..
+            },
+            Name(_) | PathUnder { .. },
+        )
+        | (
+            Name(_) | PathUnder { .. },
+            IntRange {
+                prefix: Some(p), ..
+            },
+        ) => Some(p.is_empty()),
+        _ => None,
     }
 }
 
@@ -772,6 +838,111 @@ mod tests {
         Matcher::Literal(s.to_owned())
     }
 
+    fn prefixed(prefix: &str, lo: i64, hi: i64) -> Matcher {
+        Matcher::IntRange {
+            prefix: Some(prefix.to_owned()),
+            lo,
+            hi,
+        }
+    }
+
+    #[test]
+    fn a_prefix_range_accepts_the_joined_form_only() {
+        let m = prefixed("vm.max_map_count=", 65530, 2_147_483_647);
+        assert!(m.accepts(&Arg::from("vm.max_map_count=262144")));
+        assert!(m.accepts(&Arg::from("vm.max_map_count=65530")));
+        for refused in [
+            "vm.max_map_count",
+            "vm.max_map_count=",
+            "vm.max_map_count=65529",
+            "vm.max_map_count=0262144",
+            "vm.max_map_count= 262144",
+            "vm.max_map_count=+262144",
+            "262144",
+            "vm.max_map_count=262144 ",
+            "VM.max_map_count=262144",
+            "vm.max_map_count=2621440000000000000000",
+        ] {
+            assert!(!m.accepts(&Arg::from(refused)), "{refused}");
+        }
+    }
+
+    #[test]
+    fn a_prefix_range_refuses_a_second_equals() {
+        let m = prefixed("k=", 0, 100);
+        assert!(m.accepts(&Arg::from("k=1")));
+        for refused in ["k=1=2", "k==1", "k=1=", "k=-=1"] {
+            assert!(!m.accepts(&Arg::from(refused)), "{refused}");
+        }
+    }
+
+    #[test]
+    fn a_prefix_range_reads_from_toml_and_describes_itself() {
+        let m: Matcher =
+            serde_json::from_str(r#"{"int-range":{"prefix":"k=","lo":1,"hi":2}}"#).unwrap();
+        assert_eq!(m, prefixed("k=", 1, 2));
+        assert_eq!(m.describe(), "\"k=\" then an integer in 1..=2");
+        assert!(
+            serde_json::to_string(&m)
+                .unwrap()
+                .contains("\"prefix\":\"k=\"")
+        );
+        let plain: Matcher = serde_json::from_str(r#"{"int-range":{"lo":1,"hi":2}}"#).unwrap();
+        assert_eq!(
+            serde_json::to_string(&plain).unwrap(),
+            r#"{"int-range":{"lo":1,"hi":2}}"#
+        );
+    }
+
+    #[test]
+    fn prefixed_ranges_meet_only_where_the_prefixes_allow() {
+        let plain = Matcher::IntRange {
+            prefix: None,
+            lo: 1,
+            hi: 9,
+        };
+        // Same prefix: the probes decide.
+        assert_eq!(
+            meet(&prefixed("k=", 1, 9), &prefixed("k=", 5, 20)),
+            Meet::Common("k=5".into())
+        );
+        assert_eq!(
+            meet(&prefixed("k=", 1, 4), &prefixed("k=", 5, 9)),
+            Meet::Disjoint
+        );
+        // Neither prefix starts the other: no argument fits both.
+        assert_eq!(
+            meet(&prefixed("a=", 1, 9), &prefixed("b=", 1, 9)),
+            Meet::Disjoint
+        );
+        // One starts the other: `a=1` then `5` is `a=15` under `a=` as well,
+        // found when a probe lands on it; with no shared value, left undecided.
+        assert_eq!(
+            meet(&prefixed("a=1", 5, 5), &prefixed("a=", 15, 15)),
+            Meet::Common("a=15".into())
+        );
+        assert_eq!(
+            meet(&prefixed("a=1", 5, 5), &prefixed("a=", 16, 16)),
+            Meet::Undecided
+        );
+        // Against a plain range: a prefix with a non-digit excludes it.
+        assert_eq!(meet(&prefixed("k=", 1, 9), &plain), Meet::Disjoint);
+        assert_eq!(meet(&plain, &prefixed("k=", 1, 9)), Meet::Disjoint);
+        assert_eq!(meet(&prefixed("1", 1, 9), &plain), Meet::Undecided);
+        assert_eq!(meet(&plain, &prefixed("1", 1, 9)), Meet::Undecided);
+        assert_eq!(meet(&plain, &prefixed("", 1, 9)), Meet::Common("1".into()));
+        // Against a name or a path: left undecided, never called disjoint.
+        let name = Matcher::Name(NameKind::SysctlKey);
+        let path = Matcher::PathUnder {
+            prefix: "/etc".into(),
+        };
+        assert_eq!(meet(&prefixed("k=", 1, 9), &name), Meet::Undecided);
+        assert_eq!(meet(&name, &prefixed("k=", 1, 9)), Meet::Undecided);
+        assert_eq!(meet(&prefixed("/", 1, 9), &path), Meet::Undecided);
+        assert_eq!(meet(&path, &prefixed("/", 1, 9)), Meet::Undecided);
+        assert_eq!(meet(&prefixed("", 1, 9), &path), Meet::Disjoint);
+    }
+
     #[test]
     fn repeat_default_is_exactly_one() {
         assert_eq!(Repeat::default(), Repeat::One);
@@ -814,7 +985,11 @@ mod tests {
 
     #[test]
     fn int_range_is_inclusive() {
-        let m = Matcher::IntRange { lo: 1, hi: 10 };
+        let m = Matcher::IntRange {
+            prefix: None,
+            lo: 1,
+            hi: 10,
+        };
         assert!(m.accepts(&Arg::from("1")));
         assert!(m.accepts(&Arg::from("10")));
         assert!(!m.accepts(&Arg::from("0")));
@@ -823,7 +998,11 @@ mod tests {
 
     #[test]
     fn int_range_accepts_negative_values_in_range() {
-        let m = Matcher::IntRange { lo: -3, hi: 3 };
+        let m = Matcher::IntRange {
+            prefix: None,
+            lo: -3,
+            hi: 3,
+        };
         assert!(m.accepts(&Arg::from("-3")));
         assert!(!m.accepts(&Arg::from("-4")));
     }
@@ -1134,7 +1313,12 @@ mod tests {
             "one of [\"a\"]"
         );
         assert_eq!(
-            Matcher::IntRange { lo: 1, hi: 2 }.describe(),
+            Matcher::IntRange {
+                prefix: None,
+                lo: 1,
+                hi: 2
+            }
+            .describe(),
             "integer in 1..=2"
         );
         assert_eq!(
@@ -1426,7 +1610,11 @@ mod tests {
 
     #[test]
     fn integer_ranges_meet_at_the_larger_floor_or_not_at_all() {
-        let range = |lo, hi| Matcher::IntRange { lo, hi };
+        let range = |lo, hi| Matcher::IntRange {
+            prefix: None,
+            lo,
+            hi,
+        };
         assert_eq!(meet(&range(1, 10), &range(5, 20)), Meet::Common("5".into()));
         assert_eq!(meet(&range(5, 20), &range(1, 10)), Meet::Common("5".into()));
         assert_eq!(meet(&range(1, 4), &range(5, 9)), Meet::Disjoint);
@@ -1502,7 +1690,14 @@ mod tests {
             Meet::Undecided
         );
         assert_eq!(
-            meet(&Matcher::IntRange { lo: 1, hi: 9 }, &pattern("x")),
+            meet(
+                &Matcher::IntRange {
+                    prefix: None,
+                    lo: 1,
+                    hi: 9
+                },
+                &pattern("x")
+            ),
             Meet::Undecided
         );
         // A probe that lands decides it, whatever the types.
