@@ -286,6 +286,12 @@ root-test *args:
 units:
     ci/units/run.sh {{unit_exposure_max}}
 
+# The two compiled-in systemctl tables, probed against systemd 255/257/259 as
+# nobody in throwaway containers. Needs Docker and network; outside `verify`.
+verb-tables:
+    shellcheck ci/systemd/verb-tables.sh
+    ci/systemd/verb-tables.sh
+
 # --- differential compliance ------------------------------------------------
 
 # Pinned in the workflows too; crates/xudo-tests/tests/sbom_lane.rs holds them equal.
@@ -377,6 +383,11 @@ deb:
 deb-test: deb
     ci/deb/run.sh {{musl_triple}}
 
+# Per-crate code size of the shipped binaries (an unstripped build in target/size),
+# to see where a size budget (packaging/deb/size-budget) is spent. A report, not a gate.
+size:
+    ci/size/report.sh {{musl_triple}}
+
 # The upgrade users really do: the PUBLISHED v0.1.0-beta.2 .deb, its SHA256SUMS
 # entry and its cosign bundle verified with the README's identity, installed in
 # Debian 13, Ubuntu 24.04 and 26.04 under systemd, used by a group member, then
@@ -428,7 +439,7 @@ setup: install-hooks
 # a job in .github/workflows/ci.yml runs is here or in `verify`, except the two
 # fuzz recipes, which need nightly; `crates/xudo-tests/tests/ci_lanes.rs` fails
 # the build when one is missing.
-ci: verify check-linux miri units differential root-test install-root deb-test sbom-check systemd-test upgrade-from-published telemetry repro
+ci: verify check-linux miri units verb-tables differential root-test install-root deb-test sbom-check systemd-test upgrade-from-published telemetry repro
 
 clean:
     cargo clean

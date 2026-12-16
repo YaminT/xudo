@@ -5,6 +5,29 @@ All notable changes to xudo are documented here. This project follows
 
 ## Unreleased
 
+### Fixed
+
+- The shipped sysctl actions (`xudo.sysctl.max-map-count`,
+  `xudo.sysctl.inotify-watches`) granted `sysctl -q -w KEY VALUE`, which
+  procps reads as a syntax error: it exits 1 and writes nothing on Debian 13
+  and Ubuntu 24.04 and 26.04. They now grant the one operand `KEY=VALUE`
+  (`a_shipped_sysctl_rule_grants_the_form_procps_accepts`,
+  `a_split_key_value_argv_no_longer_matches`).
+
+### Added
+
+- `int-range` takes an optional `prefix`: a fixed string the argument starts
+  with, followed by the integer. It is part of the ruleset generation; a range
+  without one keeps its generation. `k=1=2` is refused
+  (`a_prefix_range_refuses_a_second_equals`).
+
+### Upgrading
+
+- `40-tunables.toml` changed (a conffile: the sysctl rules now match
+  `KEY=VALUE`). An unedited copy is replaced; an edited one is yours to merge,
+  and a rule of your own that lists `sysctl -w KEY VALUE` as two operands still
+  grants an argv that sysctl rejects.
+
 ## 0.1.0-beta.3 - 2026-11-30
 
 ### Summary

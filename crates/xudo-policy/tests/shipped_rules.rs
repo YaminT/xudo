@@ -1867,9 +1867,9 @@ fn example(id: &str) -> Vec<&'static str> {
         "xudo.pkg.update" => vec!["update"],
         "xudo.pkg.remove" => vec!["-y", "remove", "--", "ripgrep"],
         "xudo.pkg.dry-run-install" => vec!["-s", "install", "--", "ripgrep"],
-        "xudo.sysctl.max-map-count" => vec!["-q", "-w", "vm.max_map_count", "262144"],
+        "xudo.sysctl.max-map-count" => vec!["-q", "-w", "vm.max_map_count=262144"],
         "xudo.sysctl.inotify-watches" => {
-            vec!["-q", "-w", "fs.inotify.max_user_watches", "524288"]
+            vec!["-q", "-w", "fs.inotify.max_user_watches=524288"]
         }
         "xudo.time.set-ntp" => vec!["set-ntp", "true"],
         other => panic!("shipped action {other} has no example in this test; add one"),
@@ -1987,7 +1987,7 @@ fn sysctl_rules_bound_the_value_and_refuse_the_dangerous_keys() {
     assert_eq!(
         verdict(
             "xudo.sysctl.max-map-count",
-            &["-q", "-w", "vm.max_map_count", "262144"]
+            &["-q", "-w", "vm.max_map_count=262144"]
         ),
         Verdict::Allow
     );
@@ -1995,7 +1995,7 @@ fn sysctl_rules_bound_the_value_and_refuse_the_dangerous_keys() {
     assert_eq!(
         denial(
             "xudo.sysctl.max-map-count",
-            &["-q", "-w", "vm.max_map_count", "1024"]
+            &["-q", "-w", "vm.max_map_count=1024"]
         ),
         Some(DenialCode::ArgvRejected)
     );
@@ -2003,10 +2003,59 @@ fn sysctl_rules_bound_the_value_and_refuse_the_dangerous_keys() {
     assert!(
         denial(
             "xudo.sysctl.max-map-count",
-            &["-q", "-w", "kernel.core_pattern", "|/tmp/x"]
+            &["-q", "-w", "kernel.core_pattern=|/tmp/x"]
         )
         .is_some()
     );
+}
+
+#[test]
+fn a_shipped_sysctl_rule_grants_the_form_procps_accepts() {
+    // procps `-w` reads each operand as one name=value; the split form prints
+    // "invalid syntax" and writes nothing (Debian 13, Ubuntu 24.04, 26.04).
+    for (action, joined) in [
+        ("xudo.sysctl.max-map-count", "vm.max_map_count=262144"),
+        (
+            "xudo.sysctl.inotify-watches",
+            "fs.inotify.max_user_watches=524288",
+        ),
+    ] {
+        assert_eq!(verdict(action, &["-q", "-w", joined]), Verdict::Allow);
+    }
+}
+
+#[test]
+fn a_split_key_value_argv_no_longer_matches() {
+    for (action, key, value) in [
+        ("xudo.sysctl.max-map-count", "vm.max_map_count", "262144"),
+        (
+            "xudo.sysctl.inotify-watches",
+            "fs.inotify.max_user_watches",
+            "524288",
+        ),
+    ] {
+        assert_eq!(
+            denial(action, &["-q", "-w", key, value]),
+            Some(DenialCode::ArgvRejected)
+        );
+    }
+}
+
+#[test]
+fn a_sysctl_assignment_with_a_second_equals_or_another_key_is_refused() {
+    for argv in [
+        ["-q", "-w", "vm.max_map_count=262144=1"],
+        ["-q", "-w", "vm.max_map_count=1=262144"],
+        ["-q", "-w", "vm.max_map_count==262144"],
+        ["-q", "-w", "vm.max_map_counts=262144"],
+        ["-q", "-w", "vm.max_map_count=262144\n"],
+        ["-q", "-w", "kernel.core_pattern=262144"],
+    ] {
+        assert!(
+            denial("xudo.sysctl.max-map-count", &argv).is_some(),
+            "{argv:?}"
+        );
+    }
 }
 
 #[test]

@@ -145,6 +145,21 @@ jobs:
       - name: systemd-analyze verify and security, offline, in Debian trixie
         run: just units
 
+  # The compiled-in read-only systemctl tables, checked against real systemctl
+  # binaries in three throwaway distributions. This lane needs Docker/network,
+  # so it is deliberately separate from `just verify`.
+  verb-tables:
+    name: systemd verb tables
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        with:
+          tool: just@1.59.0
+      - name: Check systemctl verb and option tables in Debian and Ubuntu
+        run: just verb-tables
+
   # Release binaries and the real xudo CLI must not create Internet sockets.
   telemetry:
     name: no telemetry

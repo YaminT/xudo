@@ -1,0 +1,17 @@
+È[[action]]
+id = "xudo.fuzz.prefix"
+tier = "sys-tunable"
+exe = "/usr/sbin/sysctl"
+args = [
+  { name = "q", matcher = { literal = "-q" } },
+  { name = "a", matcher = { int-range = { prefix = "vm.max_map_count=", lo = 65530, hi = 2147483647 } } },
+]
+
+[[action]]
+id = "xudo.fuzz.prefix2"
+tier = "sys-tunable"
+exe = "/usr/sbin/sysctl"
+args = [
+  { name = "q", matcher = { literal = "-q" } },
+  { name = "a", matcher = { int-range = { prefix = "vm.max_map_count=1", lo = 5, hi = 9 } } },
+]

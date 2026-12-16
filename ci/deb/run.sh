@@ -41,6 +41,8 @@ esac
 dir="$root/target/deb"
 deb="$dir/xudo_${deb_ver}_${arch}.deb"
 [ -f "$deb" ] || { echo "FAIL: built package not at $deb" >&2; exit 1; }
+# The size budget (packaging/deb/size-budget) before the slow rows.
+"$root/ci/size/check.sh" "$deb" "$arch"
 
 marker=xudo-lane-short-ttl-20-seconds
 command -v dpkg-deb >/dev/null || { echo "FAIL: dpkg-deb is required" >&2; exit 1; }
