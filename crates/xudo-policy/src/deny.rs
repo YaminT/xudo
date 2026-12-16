@@ -699,10 +699,12 @@ const READ_ONLY_SYSTEMCTL_VERBS: &[&[u8]] = &[
 ];
 
 /// Every `systemctl` verb that is not read-only, from the verb table of
-/// systemd 257. Checked against systemd 255, 257 and 259 (Ubuntu 24.04, Debian
-/// 13, Ubuntu 26.04) on 2026-12-09: every entry is a real verb except `sleep`,
-/// which 255 does not have. Keeping it is harmless, so this is a superset on
-/// purpose. A token in this set anywhere
+/// systemd 257. Checked by `ci/systemd/verb-tables.sh` against systemd
+/// 255/257/259 (Ubuntu 24.04, Debian 13, Ubuntu 26.04), last verified
+/// 2026-12-16: every entry is recognized except `sleep`, which 255 does not
+/// have. The script probes each verb as `nobody` without a running systemd
+/// manager; hidden aliases are included because it probes this table directly.
+/// A token in this set anywhere
 /// in the argv takes the command out of the read-only shape, so the unit
 /// tripwire applies to it. It is disjoint from [`READ_ONLY_SYSTEMCTL_VERBS`].
 const NON_READ_ONLY_VERBS: &[&[u8]] = &[
@@ -771,10 +773,11 @@ const NON_READ_ONLY_VERBS: &[&[u8]] = &[
 ];
 
 /// The only options the read-only shape allows before its verb. Each takes no
-/// value (checked against systemd 255, 257 and 259 on 2026-12-09: with the flag
-/// before `--version`, each still prints the version, so none eats a value).
-/// Any other `-` token, a short cluster, or an option that could take a
-/// separate value, takes the command out of the shape.
+/// value, checked by `ci/systemd/verb-tables.sh` against systemd 255/257/259
+/// (Ubuntu 24.04, Debian 13, Ubuntu 26.04), last verified 2026-12-16: placing
+/// the flag before `--version` still prints the version. Any other `-` token,
+/// a short cluster, or an option that could take a separate value, takes the
+/// command out of the shape.
 const NO_VALUE_FLAGS: &[&[u8]] = &[
     b"--no-pager",
     b"--full",

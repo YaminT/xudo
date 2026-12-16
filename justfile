@@ -286,6 +286,12 @@ root-test *args:
 units:
     ci/units/run.sh {{unit_exposure_max}}
 
+# The two compiled-in systemctl tables, probed against systemd 255/257/259 as
+# nobody in throwaway containers. Needs Docker and network; outside `verify`.
+verb-tables:
+    shellcheck ci/systemd/verb-tables.sh
+    ci/systemd/verb-tables.sh
+
 # --- differential compliance ------------------------------------------------
 
 # Pinned in the workflows too; crates/xudo-tests/tests/sbom_lane.rs holds them equal.
@@ -433,7 +439,7 @@ setup: install-hooks
 # a job in .github/workflows/ci.yml runs is here or in `verify`, except the two
 # fuzz recipes, which need nightly; `crates/xudo-tests/tests/ci_lanes.rs` fails
 # the build when one is missing.
-ci: verify check-linux miri units differential root-test install-root deb-test sbom-check systemd-test upgrade-from-published telemetry repro
+ci: verify check-linux miri units verb-tables differential root-test install-root deb-test sbom-check systemd-test upgrade-from-published telemetry repro
 
 clean:
     cargo clean
