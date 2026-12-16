@@ -321,6 +321,27 @@ impl<'de> Deserialize<'de> for AnchoredPattern {
     }
 }
 
+fn deserialize_int_range_prefix<'de, D>(d: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let prefix = Option::<String>::deserialize(d)?;
+    if let Some(value) = &prefix {
+        let valid = value.len() <= 128
+            && value.ends_with('=')
+            && value[..value.len().saturating_sub(1)].bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b'/')
+            })
+            && !value[..value.len().saturating_sub(1)].is_empty();
+        if !valid {
+            return Err(serde::de::Error::custom(
+                "invalid int-range prefix: expected a non-empty ASCII key of at most 127 bytes followed by exactly one '='; key bytes may be letters, digits, '.', '_', '-', or '/'",
+            ));
+        }
+    }
+    Ok(prefix)
+}
+
 /// What a single argument position accepts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
@@ -336,7 +357,11 @@ pub enum Matcher {
         ///
         /// For a tool that reads one `key=value` operand. The value is parsed
         /// strictly, so a second `=` (`k=1=2`) is never an integer.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "deserialize_int_range_prefix"
+        )]
         prefix: Option<String>,
         /// Lowest accepted value.
         lo: i64,
@@ -892,6 +917,97 @@ mod tests {
             serde_json::to_string(&plain).unwrap(),
             r#"{"int-range":{"lo":1,"hi":2}}"#
         );
+    }
+
+    fn load_rule_with_prefix(
+        prefix: &str,
+    ) -> Result<crate::rule::RuleSet, crate::rule::RuleSetError> {
+        let encoded = serde_json::to_string(prefix).unwrap();
+        load_rule_with_prefix_value(&encoded)
+    }
+
+    fn load_rule_with_prefix_value(
+        prefix: &str,
+    ) -> Result<crate::rule::RuleSet, crate::rule::RuleSetError> {
+        crate::rule::RuleSet::from_toml(
+            "prefix.toml",
+            &format!(
+                "[[action]]\nid = \"test.prefix\"\ntier = \"diag-read\"\nexe = \"/usr/bin/foo\"\nargs = [{{ name = \"value\", matcher = {{ int-range = {{ prefix = {prefix}, lo = 1, hi = 2 }} }} }}]\n"
+            ),
+        )
+    }
+
+    #[test]
+    fn a_prefix_with_an_inner_equals_fails_to_load() {
+        let err = load_rule_with_prefix("k==").unwrap_err();
+        assert!(err.to_string().contains("invalid int-range prefix"));
+    }
+
+    #[test]
+    fn a_prefix_without_a_trailing_equals_fails_to_load() {
+        let err = load_rule_with_prefix("key").unwrap_err();
+        assert!(err.to_string().contains("invalid int-range prefix"));
+    }
+
+    #[test]
+    fn a_prefix_with_nul_or_space_or_non_ascii_fails_to_load() {
+        for prefix in ["k\0=", "k x=", "clé="] {
+            let err = load_rule_with_prefix(prefix).unwrap_err();
+            assert!(
+                err.to_string().contains("invalid int-range prefix"),
+                "{prefix:?}"
+            );
+        }
+        let err =
+            serde_json::from_str::<Matcher>(r#"{"int-range":{"prefix":"k x=","lo":1,"hi":2}}"#)
+                .unwrap_err();
+        assert!(err.to_string().contains("invalid int-range prefix"));
+    }
+
+    #[test]
+    fn an_overlong_prefix_fails_to_load() {
+        let err = load_rule_with_prefix(&format!("{}=", "k".repeat(128))).unwrap_err();
+        assert!(err.to_string().contains("invalid int-range prefix"));
+    }
+
+    #[test]
+    fn an_empty_key_prefix_fails_to_load() {
+        let err = load_rule_with_prefix("=").unwrap_err();
+        assert!(err.to_string().contains("invalid int-range prefix"));
+    }
+
+    #[test]
+    fn the_valid_shipped_prefixes_still_load() {
+        for prefix in [
+            "vm.max_map_count=",
+            "fs.inotify.max_user_watches=",
+            "sysctl/a-b=",
+        ] {
+            assert!(load_rule_with_prefix(prefix).is_ok(), "{prefix}");
+        }
+    }
+
+    #[test]
+    fn a_null_int_range_prefix_deserializes_as_unprefixed() {
+        let matcher: Matcher =
+            serde_json::from_str(r#"{"int-range":{"prefix":null,"lo":1,"hi":2}}"#).unwrap();
+        assert_eq!(
+            matcher,
+            Matcher::IntRange {
+                prefix: None,
+                lo: 1,
+                hi: 2
+            }
+        );
+    }
+
+    #[test]
+    fn a_non_string_int_range_prefix_fails_to_load() {
+        let err = load_rule_with_prefix_value("7").unwrap_err();
+        assert!(err.to_string().contains("invalid type"));
+        let err = serde_json::from_str::<Matcher>(r#"{"int-range":{"prefix":7,"lo":1,"hi":2}}"#)
+            .unwrap_err();
+        assert!(err.to_string().contains("invalid type"));
     }
 
     #[test]

@@ -1405,7 +1405,7 @@ args = [
             "",
             "prefix = \"a=\", ",
             "prefix = \"b=\", ",
-            "prefix = \"\", ",
+            "prefix = \"c=\", ",
         ]
         .iter()
         .map(|prefix| digest(&one_range(prefix)[0]))
