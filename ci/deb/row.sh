@@ -90,7 +90,8 @@ args = [
 EOF
 for name in su.o sud+o; do
     apt-get -s remove -- "$name" >/tmp/apt-regex.log 2>&1 || true
-    grep -Eq "selecting 'sudo[^']*' for regex '$name'" /tmp/apt-regex.log || { cat /tmp/apt-regex.log >&2; fail "apt-get did not read $name as a regex selecting sudo"; }
+    # remove prints no "selecting" note: the regex shows as sudo in the plan.
+    grep -q '^Remv sudo ' /tmp/apt-regex.log || { cat /tmp/apt-regex.log >&2; fail "apt-get did not read $name as a regex selecting sudo"; }
     set +e
     xudo --rules "$probe" --output json explain -- /usr/bin/apt-get -s remove -- "$name" >/tmp/regex-explain.json 2>&1
     rc=$?
