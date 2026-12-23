@@ -1,8 +1,8 @@
 //! `xudo check --fuzz` against rulesets of its own: the planted miss, the
 //! determinism and the budget, byte-exact reporting, and the standing
 //! invariants through a faulty engine. In `tests/` rather than beside the code
-//! because Miri runs `--lib` only, and these parse rulesets with patterns and
-//! evaluate every candidate several times.
+//! because Miri runs `--lib` only, and these parse rulesets and evaluate every
+//! candidate several times.
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -19,7 +19,7 @@ use xudo_policy::overlap::Overlap;
 use xudo_policy::{ActionId, Arg, Argv, CallerFacts, Classification, RuleSet};
 
 /// Two actions that accept `/usr/bin/foo go`, one that accepts a range, a
-/// path and a pattern, and a program of its own.
+/// path and names, and one that accepts nothing, for a program of its own.
 const RULES: &str = r#"
 [[action]]
 id = "t.go"
@@ -41,14 +41,14 @@ args = [
   { name = "n", matcher = { int-range = { lo = -2, hi = 9 } } },
   { name = "p", matcher = { path-under = { prefix = "/srv/" } }, repeat = "optional" },
   { name = "u", matcher = { name = "unit-name" }, repeat = { between = { min = 0, max = 2 } } },
-  { name = "x", matcher = { pattern = "[a-z]+-[0-9]" }, repeat = "optional" },
+  { name = "x", matcher = { name = "hostname" }, repeat = "optional" },
 ]
 
 [[action]]
 id = "t.never"
 tier = "diag-read"
 exe = "/usr/bin/baz"
-args = [{ name = "x", matcher = { pattern = "[b-c]+" } }]
+args = [{ name = "x", matcher = { one-of = [] } }]
 "#;
 
 fn rules() -> RuleSet {
@@ -158,39 +158,8 @@ fn a_non_utf8_candidate_is_reported_byte_exact() {
     };
     assert_eq!(finding.escaped(), r#""/x" "a\xff\"\\\x07" """#);
     assert_eq!(finding.hex(), "0x2f78 0x61ff225c07 0x");
-
-    // And end to end: two actions that accept only the dictionary's invalid
-    // UTF-8 token, with an analysis that forgot them.
-    let rules = RuleSet::from_toml(
-        "t.toml",
-        r#"
-[[action]]
-id = "b.one"
-tier = "diag-read"
-exe = "/usr/bin/raw"
-args = [{ name = "x", matcher = { pattern = '(?-u:\xff\xfe)' } }]
-
-[[action]]
-id = "b.two"
-tier = "diag-read"
-exe = "/usr/bin/raw"
-args = [{ name = "x", matcher = { pattern = '(?-u:\xff\xfe)' } }]
-"#,
-    )
-    .unwrap();
-    assert_eq!(rules.overlaps().len(), 1);
-    let report = fuzz(&rules, &[], small(budget()));
-    let [found] = report.findings.as_slice() else {
-        panic!("{report:?}");
-    };
-    assert_eq!(found.argv, Argv::new([Arg::new(vec![0xff, 0xfe])]));
-    assert!(found.hex().ends_with("0xfffe"), "{}", found.hex());
-    assert!(
-        found.escaped().ends_with(r#""\xff\xfe""#),
-        "{}",
-        found.escaped()
-    ); // An overlap the report lists, here only as possible, silences the finding.
-    assert!(fuzz(&rules, &rules.overlaps(), small(budget())).clean());
+    // No matcher accepts the dictionary's invalid UTF-8 tokens on their own
+    // (a rule's strings are UTF-8), so the form is pinned here, directly.
 }
 
 #[test]
@@ -420,11 +389,53 @@ fn denies_coreutils_rm_applet_through_a_rule_that_names_it() {
     assert_eq!(decision.denial, Some(DenialCode::DenyListed));
 }
 
+/// Every operand the coreutils tests send after the applet. The rule's open
+/// `rest` position is a `one-of` over all of them: there is no wildcard.
+const COREUTILS_REST: &[&str] = &[
+    "-o",
+    "/root/.bashrc",
+    "-o/root/.bashrc",
+    "-ro",
+    "/root/x",
+    "--output=/root/x",
+    "--out=/root/x",
+    "--o",
+    "--compress-program=sh",
+    "--files0-from=/root/x",
+    "a",
+    "-",
+    "x",
+    "--",
+    "-a",
+    "-b",
+    "-f",
+    "/etc/shadow",
+    "--file=/etc/shadow",
+    "-s",
+    "2000-01-01",
+    "--set=2000-01-01",
+    "-r",
+    "-c",
+    "-u",
+    "-n1",
+    "-n",
+    "sh",
+    "-9",
+    "1",
+    "sort",
+    "date",
+];
+
 fn coreutils_rule(matcher: &str) -> RuleSet {
+    let rest = COREUTILS_REST
+        .iter()
+        .map(|token| format!("{token:?}"))
+        .collect::<Vec<_>>()
+        .join(", ");
     RuleSet::from_toml(
         "x.toml",
         &format!(
-            "[[action]]\nid = \"x.c\"\ntier = \"diag-read\"\nexe = \"/usr/bin/coreutils\"\nargs = [{{ name = \"a\", matcher = {matcher} }}, {{ name = \"rest\", matcher = {{ pattern = \"[-a-z0-9/._=]+\" }}, repeat = {{ between = {{ min = 0, max = 4 }} }} }}]\n"
+            "[[action]]\nid = \"x.c\"\ntier = \"diag-read\"\nexe = \"/usr/bin/coreutils\"\nargs = [{{ name = \"a\", matcher = {matcher} }}, {{ name = \"rest\", matcher = {{ one-of = [{rest}] }}, repeat = {{ between = {{ min = 0, max = 4 }} }} }}]\n"
         ),
     )
     .unwrap()
@@ -583,14 +594,14 @@ proptest! {
     #[test]
     fn appending_an_argument_to_a_multicall_applet_never_allows(
         applet in prop::sample::select(vec!["sort", "shuf", "uniq", "date", "rm", "kill", "ptx", "true"]),
-        base in prop::collection::vec("[-a-z0-9/._=]{1,8}", 0..3),
-        extra in "[-a-z0-9/._=]{1,8}",
+        base in prop::collection::vec(prop::sample::select(COREUTILS_REST), 0..3),
+        extra in prop::sample::select(COREUTILS_REST),
     ) {
-        let rules = coreutils_rule("{ pattern = \"[-a-z0-9/._=]+\" }");
+        let rules = coreutils_rule("{ one-of = [\"sort\", \"shuf\", \"uniq\", \"date\", \"rm\", \"kill\", \"ptx\", \"true\"] }");
         let mut argv = vec![applet.to_owned()];
-        argv.extend(base);
+        argv.extend(base.iter().map(|token| (*token).to_owned()));
         if coreutils_verdict(&rules, &argv.iter().map(String::as_str).collect::<Vec<_>>()).verdict == Verdict::Deny {
-            argv.push(extra);
+            argv.push(extra.to_owned());
             prop_assert_eq!(
                 coreutils_verdict(&rules, &argv.iter().map(String::as_str).collect::<Vec<_>>()).verdict,
                 Verdict::Deny

@@ -1141,15 +1141,15 @@ all = []
 
     #[test]
     fn a_deny_listed_argument_defeats_a_well_intentioned_rule() {
-        // The rule permits a package name; the deny-list still refuses a local
-        // artefact, so the rule author's omission is caught.
+        // The rule lists a local artefact by mistake; the deny-list still
+        // refuses it, so the rule author's slip is caught.
         let mut loose = pkg_install();
         loose.args = vec![
             ArgSpec::one("y", Matcher::Literal("-y".into())),
             ArgSpec::one("verb", Matcher::Literal("install".into())),
             ArgSpec::one(
                 "pkg",
-                Matcher::Pattern(crate::matcher::AnchoredPattern::new(".+").unwrap()),
+                Matcher::OneOf(vec!["ripgrep".into(), "./evil.deb".into()]),
             ),
         ];
         let set = RuleSet::load(vec![loose]).unwrap();

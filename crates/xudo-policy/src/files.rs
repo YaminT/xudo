@@ -667,10 +667,6 @@ fn put_matcher(out: &mut Vec<u8>, matcher: &Matcher) {
             };
             put(out, word.as_bytes());
         }
-        Matcher::Pattern(pattern) => {
-            put(out, b"pattern");
-            put(out, pattern.canonical_form());
-        }
     }
 }
 
@@ -1315,10 +1311,8 @@ expect = "deny"
         Generation(hasher.finalize().into()).hex()
     }
 
-    fn fixed_actions() -> Vec<Action> {
-        RuleSet::from_toml(
-            "f.toml",
-            r#"
+    /// Every matcher kind and every action field, in three actions.
+    const FIXED_TEXT: &str = r#"
 [[action]]
 id = "a.one"
 tier = "svc-control"
@@ -1331,7 +1325,6 @@ args = [
   { name = "unit", matcher = { name = "unit-name" }, repeat = { between = { min = 1, max = 3 } } },
   { name = "n", matcher = { int-range = { lo = -5, hi = 9 } }, repeat = "optional" },
   { name = "p", matcher = { path-under = { prefix = "/etc" } } },
-  { name = "r", matcher = { pattern = "a+b" } },
   { name = "l", matcher = { literal = "x" } },
 ]
 
@@ -1358,11 +1351,24 @@ agent-allowed = true
 args = [
   { name = "n", matcher = { literal = "-u" } },
 ]
-"#,
-        )
-        .unwrap()
-        .actions()
-        .to_vec()
+"#;
+
+    fn fixed_actions() -> Vec<Action> {
+        RuleSet::from_toml("f.toml", FIXED_TEXT)
+            .unwrap()
+            .actions()
+            .to_vec()
+    }
+
+    #[test]
+    fn the_generation_of_a_rule_file_without_pattern_is_unchanged() {
+        // Pinned before the pattern matcher was removed: dropping its arm
+        // from the canonical form left every other kind's framing alone, so
+        // an operator's file that never used it keeps its generation.
+        assert_eq!(
+            generation(vec![file("10-fixed.toml", FIXED_TEXT)]).hex(),
+            "da8a3a5badf6188e67f34a4b97643f206817d5708541c580143af3de6a5ccd11"
+        );
     }
 
     #[test]
@@ -1372,7 +1378,7 @@ args = [
         assert_eq!(
             digests,
             [
-                "b324748da0c3bfb72a2ff3ca4d054df8a837b80f9bf5a0f5f3c4b80bfa74238a",
+                "ce71f892d9f2874857846bd3d65314177e84119dd1b011f595bf35e8e08d1ccb",
                 "27b11bb80a69d4e47885e979d84b7ca8064e83938ee1f008f63083ded7342d0c",
                 "336bd13449dcfa10179cf3319d090841485898e4ff33c136104b13f4f6395095",
             ]
@@ -1435,7 +1441,6 @@ args = [
         use proptest::prelude::*;
 
         use super::*;
-        use crate::matcher::AnchoredPattern;
         use crate::rule::Outcome;
 
         /// Every `NameKind`, as a fixed-size array so that adding a kind to the
@@ -1452,15 +1457,12 @@ args = [
             NameKind::SysctlKey,
         ];
 
-        /// How many of the shared-payload texts to try; compiling each pattern
-        /// is slow under miri, which runs this module.
+        /// How many of the shared-payload texts to try: slow under miri, which
+        /// runs this module.
         const SAME_TEXTS: usize = if cfg!(miri) { 1 } else { 5 };
 
-        /// Whether to try a pattern too: compiling one is slow under miri.
-        const PATTERNS: usize = if cfg!(miri) { 0 } else { 1 };
-
-        /// How many fixed actions to mutate; every pattern mutation compiles a
-        /// regex, and miri has the property test for the same mutations.
+        /// How many fixed actions to mutate: slow under miri, which has the
+        /// property test for the same mutations.
         const FIXED_BASES: usize = if cfg!(miri) { 0 } else { usize::MAX };
 
         const ALL_CONFIRMS: [ConfirmPolicy; 3] = [
@@ -1486,7 +1488,6 @@ args = [
                 (-3i64..3, 0i64..6).prop_map(|(lo, hi)| Matcher::IntRange { lo, hi }),
                 "[a-z/]{0,4}".prop_map(|prefix| Matcher::PathUnder { prefix }),
                 proptest::sample::select(ALL_NAME_KINDS.to_vec()).prop_map(Matcher::Name),
-                "[a-z]{1,3}[+*]?".prop_map(|s| Matcher::Pattern(AnchoredPattern::new(&s).unwrap())),
             ]
         }
 
@@ -1614,9 +1615,6 @@ args = [
                     Matcher::OneOf(v) => v.push("x".into()),
                     Matcher::IntRange { lo, .. } => *lo = lo.saturating_sub(1),
                     Matcher::Name(_) => a.args[index].matcher = Matcher::Literal("n".into()),
-                    Matcher::Pattern(p) => {
-                        *p = AnchoredPattern::new(&format!("{}z", p.source())).unwrap();
-                    }
                 });
                 // One field at a time, each directly, so that none depends on
                 // the other action happening to differ in it.
@@ -1668,19 +1666,13 @@ args = [
             let texts = ["a", "", "/etc", "/", "a/b"];
             let texts = texts.into_iter().take(SAME_TEXTS);
             for text in texts.chain(kind_words) {
-                let mut forms = vec![
+                let forms = vec![
                     Matcher::Literal(text.into()),
                     Matcher::PathUnder {
                         prefix: text.into(),
                     },
                     Matcher::OneOf(vec![text.into()]),
                 ];
-                forms.extend(
-                    [text]
-                        .into_iter()
-                        .take(PATTERNS)
-                        .map(|t| Matcher::Pattern(AnchoredPattern::new(t).unwrap())),
-                );
                 let forms: Vec<_> = forms.into_iter().map(|m| policy_form(&lone(m))).collect();
                 for (i, a) in forms.iter().enumerate() {
                     for b in &forms[i + 1..] {

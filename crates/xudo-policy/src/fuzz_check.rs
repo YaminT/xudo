@@ -297,14 +297,6 @@ fn samples(matcher: &Matcher) -> Vec<Arg> {
         .iter()
         .map(|name| Arg::from(*name))
         .collect(),
-        Matcher::Pattern(pattern) => {
-            let plain: String = pattern
-                .source()
-                .chars()
-                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'))
-                .collect();
-            vec![Arg::new(plain), Arg::from("a"), Arg::from("0")]
-        }
     }
 }
 

@@ -5,6 +5,19 @@ All notable changes to xudo are documented here. This project follows
 
 ## Unreleased
 
+### Breaking
+
+- The `pattern` matcher is gone. A rule file that still uses
+  `matcher = { pattern = "..." }` fails to load, the whole file as for any
+  parse error, with "the pattern matcher was removed in 0.1.0-beta.4: list
+  the exact names with one-of, or use a name matcher". No shipped rule or
+  example used it. Rewrite such a rule with `one-of` (the exact values) or a
+  `name` kind, and run `xudo check` (`a_pattern_rule_is_refused_with_a_migration_hint`).
+  A rule file without `pattern` keeps its generation hash
+  (`the_generation_of_a_rule_file_without_pattern_is_unchanged`). The harness
+  refusal "cannot use a pattern matcher" is gone with it, and the shipped
+  binaries no longer link the `regex` crate.
+
 ### Security
 
 - The `any-deb-name` clause no longer runs the `regex` crate on an `apt-get`

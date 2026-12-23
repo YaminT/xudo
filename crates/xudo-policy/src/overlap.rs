@@ -12,8 +12,8 @@
 //! Two actions overlap when they name the same program, byte for byte, and
 //! some argument list satisfies both argument lists. Each position is a typed
 //! matcher, and whether two positions can hold the same argument is decided
-//! exactly for most pairs of types and cannot be decided here for some — a
-//! pattern against a pattern. Where it cannot be decided, and where the search
+//! exactly for most pairs of types and cannot be decided here for some — two
+//! name kinds. Where it cannot be decided, and where the search
 //! would be too large to finish, the pair is reported as a *possible* overlap
 //! rather than passed over. A pair is left out of the report only when no
 //! command can satisfy both.
@@ -387,7 +387,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
     use super::*;
-    use crate::matcher::{AnchoredPattern, Matcher, NameKind, Repeat};
+    use crate::matcher::{Matcher, NameKind, Repeat};
 
     fn lit(name: &str, value: &str) -> ArgSpec {
         ArgSpec::one(name, Matcher::Literal(value.into()))
@@ -444,24 +444,21 @@ mod tests {
 
     #[test]
     fn undecided_positions_are_named_once_each() {
-        let pattern = ArgSpec::one(
-            "word",
-            Matcher::Pattern(AnchoredPattern::new("[a-z]+").unwrap()),
-        );
+        let word = ArgSpec::one("word", Matcher::Name(NameKind::DebNameLiteral));
         let name = ArgSpec::repeated(
             "pkg",
             Matcher::Name(NameKind::DebName),
             Repeat::Between { min: 1, max: 3 },
         );
         let path = [
-            Step::Undecided(&pattern, &name),
+            Step::Undecided(&word, &name),
             Step::Advance,
-            Step::Undecided(&pattern, &name),
+            Step::Undecided(&word, &name),
         ];
         assert_eq!(
             undecided_on(&path),
             vec![(
-                "`word` (pattern \"[a-z]+\")".to_owned(),
+                "`word` (DebNameLiteral)".to_owned(),
                 "`pkg` (DebName)".to_owned()
             )]
         );

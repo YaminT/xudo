@@ -558,10 +558,7 @@ impl OpenUnitLint<'_> {
 fn matcher_is_closed_literals(matcher: &Matcher) -> bool {
     match matcher {
         Matcher::Literal(_) | Matcher::OneOf(_) => true,
-        Matcher::IntRange { .. }
-        | Matcher::PathUnder { .. }
-        | Matcher::Name(_)
-        | Matcher::Pattern(_) => false,
+        Matcher::IntRange { .. } | Matcher::PathUnder { .. } | Matcher::Name(_) => false,
     }
 }
 
@@ -572,16 +569,13 @@ fn matcher_lists_refused_unit(matcher: &Matcher) -> bool {
         Matcher::OneOf(options) => options
             .iter()
             .any(|option| unit_literal_is_refused(option.as_bytes())),
-        Matcher::IntRange { .. }
-        | Matcher::PathUnder { .. }
-        | Matcher::Name(_)
-        | Matcher::Pattern(_) => false,
+        Matcher::IntRange { .. } | Matcher::PathUnder { .. } | Matcher::Name(_) => false,
     }
 }
 
 /// Whether this position can accept a lifecycle or power verb.
 ///
-/// Every matcher kind is asked. A `pattern` or a `name` that accepts `restart`
+/// Every matcher kind is asked. A `name` that accepts `restart`
 /// is a verb position, the same as a literal. A kind that accepts none of the
 /// verbs is not.
 fn matcher_accepts_lifecycle_or_power_verb(matcher: &Matcher) -> bool {
@@ -1012,7 +1006,7 @@ impl RuleSet {
     /// A position can be the verb when its matcher accepts any lifecycle or
     /// power verb, whatever the matcher kind. A later position that is not a
     /// literal or a finite `one-of` of literals is the finding. `unit-name`,
-    /// `service-unit-name`, a pattern, a path, and an open repeat of any of
+    /// `service-unit-name`, a name kind, a path, and an open repeat of any of
     /// those are that later position. A finite list is the operator's own
     /// units, and it is not an error. The check is the rule text, not an
     /// execution.
@@ -1051,7 +1045,7 @@ impl RuleSet {
 
     /// Whether any action is `systemctl` with a lifecycle or power verb.
     ///
-    /// The id is not consulted. A pattern or a name that accepts the verb
+    /// The id is not consulted. A name kind that accepts the verb
     /// counts, the same as a literal. An operator who copied the example and
     /// renamed it still has a lifecycle rule.
     pub fn has_systemctl_lifecycle_or_power(&self) -> bool {
@@ -1076,7 +1070,7 @@ impl RuleSet {
 
     /// Lint errors for harness rules. A ruleset with no harness labels has none.
     ///
-    /// The dangerous shapes (`path-under`, `pattern`, `agent-allowed = false`,
+    /// The dangerous shapes (`path-under`, `agent-allowed = false`,
     /// an unwaived `GTFOBins` program) are load errors, so a ruleset that
     /// exists has none of them. What is left here is the near-miss `deny`
     /// test, which proves author care and says nothing about the rule, so it
@@ -1169,12 +1163,6 @@ fn validate_harness_shape(action: &Action) -> Result<(), RuleSetError> {
         .any(|spec| matches!(spec.matcher, Matcher::PathUnder { .. }))
     {
         "cannot use a path-under matcher"
-    } else if action
-        .args
-        .iter()
-        .any(|spec| matches!(spec.matcher, Matcher::Pattern(_)))
-    {
-        "cannot use a pattern matcher"
     } else if !action.agent_allowed {
         "cannot set agent-allowed = false"
     } else if action.gtfobins_waiver.is_none() && is_gtfobin(&action.exe) {
@@ -1281,7 +1269,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::panic)]
 
     use super::*;
-    use crate::matcher::{AnchoredPattern, Matcher, NameKind};
+    use crate::matcher::{Matcher, NameKind, PATTERN_REMOVED};
 
     fn action(id: &str) -> Action {
         Action {
@@ -1489,16 +1477,6 @@ harness = [\"codex\"]
     }
 
     #[test]
-    fn a_harness_rule_with_pattern_fails_to_load() {
-        let mut rule = harness_action("xudo.harness.pattern");
-        rule.args = vec![ArgSpec::one(
-            "pat",
-            Matcher::Pattern(AnchoredPattern::new("a+").unwrap()),
-        )];
-        assert_eq!(refused_shape(rule), "cannot use a pattern matcher");
-    }
-
-    #[test]
     fn a_harness_rule_that_is_human_only_fails_to_load() {
         let mut rule = harness_action("xudo.harness.human");
         rule.agent_allowed = false;
@@ -1542,19 +1520,16 @@ harness = [\"codex\"]
     }
 
     #[test]
-    fn a_human_rule_keeps_path_under_pattern_and_human_only() {
+    fn a_human_rule_keeps_path_under_and_human_only() {
         let mut rule = action("xudo.human.broad");
         rule.exe = "/usr/bin/apt-get".into();
         rule.agent_allowed = false;
-        rule.args = vec![
-            ArgSpec::one(
-                "path",
-                Matcher::PathUnder {
-                    prefix: "/tmp".into(),
-                },
-            ),
-            ArgSpec::one("pat", Matcher::Pattern(AnchoredPattern::new("a+").unwrap())),
-        ];
+        rule.args = vec![ArgSpec::one(
+            "path",
+            Matcher::PathUnder {
+                prefix: "/tmp".into(),
+            },
+        )];
         assert!(RuleSet::load(vec![rule]).is_ok());
     }
 
@@ -1754,6 +1729,23 @@ all = [{ any-arg = ["remove"] }, { any-deb-name = ["xudo"] }]
             "any-arg = [\"remove\"]\npattern = \".*\"",
         );
         assert!(RuleSet::from_toml("deny.toml", &text).is_err());
+    }
+
+    #[test]
+    fn a_pattern_rule_is_refused_with_a_migration_hint() {
+        // A beta.3 rule file that used `pattern` fails the whole file, by
+        // name, and says what to write instead.
+        let text = "[[action]]\nid = \"x.old\"\ntier = \"diag-read\"\nexe = \"/usr/bin/host\"\nargs = [{ name = \"h\", matcher = { pattern = \"[a-z]+\\\\.internal\" } }]\n";
+        let err = RuleSet::from_toml("50-old.toml", text)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("50-old.toml"), "{err}");
+        assert!(err.contains(PATTERN_REMOVED), "{err}");
+        assert!(err.contains("0.1.0-beta.4"), "{err}");
+        assert!(
+            err.contains("list the exact names with one-of, or use a name matcher"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -2124,12 +2116,9 @@ exe = "true"
 
     /// Actions that together reach every arm of the open-unit lint.
     ///
-    /// The pattern fixtures each compile a regex and match it against every
-    /// lifecycle verb. That matrix runs natively in
-    /// `crates/xudo-policy/tests/open_unit.rs`. This builds one pattern: as
-    /// the verb, so `accepts` matches `start` on the first verb, and after a
-    /// literal verb, so the closed-literal check sees a pattern without
-    /// walking the verb list.
+    /// The TOML matrix runs natively in `crates/xudo-policy/tests/open_unit.rs`.
+    /// This puts a `deb-name` as the verb, so `accepts` matches `start` on the
+    /// first verb, and after a literal verb, as an open unit.
     /// Matchers that do not accept `start`, then the literal that does, then
     /// an open unit. Each kind is asked `accepts` before the verb is found.
     fn walked_before_the_verb(start: &Matcher, unit: &Matcher, service: &Matcher) -> Action {
@@ -2158,7 +2147,7 @@ exe = "true"
     }
 
     fn open_unit_witness_actions() -> Vec<Action> {
-        let pattern = Matcher::Pattern(AnchoredPattern::new("start").unwrap());
+        let deb = Matcher::Name(NameKind::DebName);
         let start = Matcher::Literal("start".into());
         let unit = Matcher::Name(NameKind::UnitName);
         let service = Matcher::Name(NameKind::ServiceUnitName);
@@ -2177,9 +2166,9 @@ exe = "true"
                 spec("unit", unit.clone()),
             ],
         );
-        let pattern_verb = with_args(
-            "pattern-verb",
-            vec![spec("verb", pattern.clone()), spec("unit", unit.clone())],
+        let deb_verb = with_args(
+            "deb-verb",
+            vec![spec("verb", deb.clone()), spec("unit", unit.clone())],
         );
         let range = with_args(
             "range",
@@ -2200,9 +2189,9 @@ exe = "true"
                 ),
             ],
         );
-        let pattern_unit = with_args(
-            "pattern-unit",
-            vec![spec("verb", start.clone()), spec("unit", pattern)],
+        let deb_unit = with_args(
+            "deb-unit",
+            vec![spec("verb", start.clone()), spec("unit", deb)],
         );
         let finite = with_args(
             "finite",
@@ -2229,18 +2218,8 @@ exe = "true"
         let mut helper = action("helper");
         helper.exe = "/bin/systemctl-helper".into();
         vec![
-            walked,
-            finite,
-            by_name,
-            by_one,
-            pattern_verb,
-            range,
-            path,
-            pattern_unit,
-            other,
-            verb_only,
-            harmless,
-            helper,
+            walked, finite, by_name, by_one, deb_verb, range, path, deb_unit, other, verb_only,
+            harmless, helper,
         ]
     }
 
@@ -2280,13 +2259,7 @@ exe = "true"
         assert_eq!(
             ids,
             [
-                "walk",
-                "by-name",
-                "by-one",
-                "pattern-verb",
-                "range",
-                "path",
-                "pattern-unit",
+                "walk", "by-name", "by-one", "deb-verb", "range", "path", "deb-unit",
             ]
         );
         assert!(set.has_systemctl_lifecycle_or_power());

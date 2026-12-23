@@ -200,28 +200,74 @@ fn denial(action: &str, args: &[&str]) -> Option<DenialCode> {
     .denial
 }
 
+/// Every token the broad operator actions below are sent. There is no
+/// wildcard matcher, so "broad" is a `one-of` over all of them, in any order.
+const BROAD_TOKENS: &[&str] = &[
+    "remove",
+    "purge",
+    "autoremove",
+    "auto-remove",
+    "autopurge",
+    "install",
+    "-y",
+    "--assume-yes",
+    "--auto-remove",
+    "--AUTO-REMOVE",
+    "--",
+    "-r",
+    "-P",
+    "--remove",
+    "--purge",
+    "-rP",
+    "-Gr",
+    "xudo",
+    "sudo",
+    "sudo-rs",
+    "apparmor",
+    "auditd",
+    "nftables",
+    "iptables",
+    "ufw",
+    "firewalld",
+    "rsyslog",
+    "systemd-timesyncd",
+    "chrony",
+    "openssh-server",
+    "xudo:arm64-",
+    "xudo-",
+    "auditd:amd64",
+    "ripgrep",
+    "xudo:amd64-",
+    "xudo=1.0-",
+    "sudo/stable-",
+];
+
+/// One test-only action for `exe` that takes up to `max` of [`BROAD_TOKENS`].
+fn broad_action(id: &str, exe: &str, max: usize) -> String {
+    let tokens = BROAD_TOKENS
+        .iter()
+        .map(|token| format!("{token:?}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "[[action]]\nid = \"{id}\"\ntier = \"pkg-remove\"\nexe = \"{exe}\"\nargs = [{{ name = \"argv\", matcher = {{ one-of = [{tokens}] }}, repeat = {{ between = {{ min = 0, max = {max} }} }} }}]\n\n"
+    )
+}
+
 /// Test-only broad package actions model an operator rule that accepts more
 /// apt/dpkg spellings than the shipped install action. These are deliberately
 /// not installed or included in `load_all()`.
-const OPERATOR_PACKAGE_FIXTURE: &str = r#"
-[[action]]
-id = "operator.apt.broad"
-tier = "pkg-remove"
-exe = "/usr/bin/apt-get"
-args = [{ name = "argv", matcher = { pattern = ".*" }, repeat = { between = { min = 0, max = 12 } } }]
+fn operator_package_fixture() -> String {
+    [
+        broad_action("operator.apt.broad", "/usr/bin/apt-get", 12),
+        broad_action("operator.apt.frontend", "/usr/bin/apt", 12),
+        broad_action("operator.dpkg.broad", "/usr/bin/dpkg", 12),
+        OPERATOR_PACKAGE_DENY_RULES.to_owned(),
+    ]
+    .concat()
+}
 
-[[action]]
-id = "operator.apt.frontend"
-tier = "pkg-remove"
-exe = "/usr/bin/apt"
-args = [{ name = "argv", matcher = { pattern = ".*" }, repeat = { between = { min = 0, max = 12 } } }]
-
-[[action]]
-id = "operator.dpkg.broad"
-tier = "pkg-remove"
-exe = "/usr/bin/dpkg"
-args = [{ name = "argv", matcher = { pattern = ".*" }, repeat = { between = { min = 0, max = 12 } } }]
-
+const OPERATOR_PACKAGE_DENY_RULES: &str = r#"
 [[deny]]
 id = "operator.protect.package-removal"
 reason = "protected system packages cannot be removed through xudo"
@@ -248,7 +294,7 @@ all = [
 "#;
 
 fn operator_package_rules() -> RuleSet {
-    RuleSet::from_toml("operator-test.toml", OPERATOR_PACKAGE_FIXTURE)
+    RuleSet::from_toml("operator-test.toml", &operator_package_fixture())
         .unwrap_or_else(|e| panic!("operator deny fixture does not load: {e}"))
 }
 
@@ -386,7 +432,8 @@ fn denies_qualified_trailing_hyphen_install_names_via_shipped_rule() {
         include_str!("../../../rules/00-protect.toml"),
     )
     .unwrap();
-    let broad = RuleSet::from_toml("operator-apt-actions.toml", OPERATOR_PACKAGE_FIXTURE).unwrap();
+    let broad =
+        RuleSet::from_toml("operator-apt-actions.toml", &operator_package_fixture()).unwrap();
     let rule = shipped
         .deny_rules()
         .iter()
@@ -417,7 +464,8 @@ fn denies_auto_remove_alias_against_a_shipped_deny_rule() {
         include_str!("../../../rules/00-protect.toml"),
     )
     .unwrap();
-    let broad = RuleSet::from_toml("operator-apt-actions.toml", OPERATOR_PACKAGE_FIXTURE).unwrap();
+    let broad =
+        RuleSet::from_toml("operator-apt-actions.toml", &operator_package_fixture()).unwrap();
     let rule = shipped
         .deny_rules()
         .iter()
@@ -561,17 +609,11 @@ fn every_shipped_deny_rule_has_a_test_that_it_decides() {
     let shipped_rules = load_all();
     let broad = RuleSet::from_toml(
         "test-only-broad-apt-get.toml",
-        r#"
-[[action]]
-id = "test.broad.apt-get"
-tier = "pkg-remove"
-exe = "/usr/bin/apt-get"
-args = [{ name = "argv", matcher = { pattern = ".*" }, repeat = { between = { min = 0, max = 20 } } }]
-"#,
+        &broad_action("test.broad.apt-get", "/usr/bin/apt-get", 20),
     )
     .unwrap();
     let operator =
-        RuleSet::from_toml("operator-package-actions.toml", OPERATOR_PACKAGE_FIXTURE).unwrap();
+        RuleSet::from_toml("operator-package-actions.toml", &operator_package_fixture()).unwrap();
 
     for rule in protect.deny_rules() {
         let (rules, program, argv) = match rule.id.as_str() {
@@ -1910,8 +1952,7 @@ fn the_shipped_rules_overlap_only_where_a_reason_is_written_down() {
     // Overlaps resolve to the strictest, so one is not a hole. But in the
     // rules that ship, every interaction between two rules is a decision
     // somebody has to have made, so an undeclared one fails here. Possible
-    // overlaps count: the shipped rules use no pattern, so every pair is
-    // decided exactly, and an undecidable one would need a reason too.
+    // overlaps count too: an undecidable pair would need a reason.
     let rules = load_all();
     let found: Vec<(String, String, String)> = rules
         .overlaps()

@@ -36,6 +36,8 @@ authors = ["xudo contributors"]
 
 [workspace.dependencies]
 bstr = { version = "1", default-features = false, features = ["alloc"] }
+# A dev-dependency only: the oracle for the apt-get deny clause's own reader.
+# Nothing that ships links it.
 regex = { version = "1", default-features = false, features = [
   "std",
   "perf",

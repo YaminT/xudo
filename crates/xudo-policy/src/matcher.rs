@@ -12,10 +12,9 @@
 //! ```
 //!
 //! This module therefore offers no wildcard over a flattened argv, at any
-//! position, ever. Each argument position declares a *type*, and the only
-//! pattern matcher available ([`Matcher::Pattern`]) is anchored by the parser
-//! and size-bounded, so a rule author cannot write an unanchored or
-//! catastrophically-backtracking expression even by accident.
+//! position, ever. Each argument position declares a *type*. There is no
+//! regular-expression matcher either: `pattern` was removed in 0.1.0-beta.4,
+//! and a rule that still names it fails to load with [`PATTERN_REMOVED`].
 //!
 //! # "No arguments" means zero arguments
 //!
@@ -24,7 +23,6 @@
 //! is inverted here, because the permissive reading is how an allowlist becomes
 //! a shell.
 
-use core::fmt;
 use std::collections::BTreeSet;
 
 use bstr::ByteSlice;
@@ -32,12 +30,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::argv::{Arg, Argv};
 
-/// Upper bound on a compiled pattern's memory, in bytes.
-///
-/// Bounds both the compiled program and its lazy DFA cache so a rule file
-/// cannot exhaust memory. `regex`'s engine is a linear-time hybrid NFA/DFA with
-/// no backtracking, so there is no exponential-blowup risk to bound as well.
-const PATTERN_SIZE_LIMIT: usize = 64 * 1024;
+/// Why a rule that still uses the removed `pattern` matcher fails to load.
+pub const PATTERN_REMOVED: &str = "the pattern matcher was removed in 0.1.0-beta.4: list the exact names with one-of, or use a name matcher";
 
 /// Upper bound on how many arguments one variadic spec may consume.
 ///
@@ -230,97 +224,6 @@ impl NameKind {
     }
 }
 
-/// A pattern anchored and size-bounded at construction time.
-///
-/// The anchors are injected here rather than written by the rule author,
-/// because an unanchored pattern is a substring match: `systemctl` written
-/// without anchors also matches `evil-systemctl-wrapper`.
-#[derive(Clone)]
-pub struct AnchoredPattern {
-    source: String,
-    compiled: regex::bytes::Regex,
-}
-
-impl AnchoredPattern {
-    /// Compiles `source` as a fully-anchored, size-bounded byte pattern.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`MatchError::Pattern`] when the expression is invalid, exceeds
-    /// [`PATTERN_SIZE_LIMIT`], or already carries its own anchors (which would
-    /// otherwise nest confusingly with the injected ones).
-    pub fn new(source: &str) -> Result<Self, MatchError> {
-        if source.starts_with('^') || source.ends_with('$') {
-            return Err(MatchError::Pattern {
-                pattern: source.to_owned(),
-                reason: "patterns are anchored automatically; remove the explicit ^ or $".into(),
-            });
-        }
-        let compiled = regex::bytes::RegexBuilder::new(&format!("^(?:{source})$"))
-            .size_limit(PATTERN_SIZE_LIMIT)
-            .dfa_size_limit(PATTERN_SIZE_LIMIT)
-            .unicode(false)
-            .build()
-            .map_err(|e| MatchError::Pattern {
-                pattern: source.to_owned(),
-                reason: e.to_string(),
-            })?;
-        Ok(Self {
-            source: source.to_owned(),
-            compiled,
-        })
-    }
-
-    /// The bytes that identify this pattern in a canonical encoding.
-    ///
-    /// Destructures exhaustively, so a field added to the pattern (a flag, a
-    /// size bound) stops this compiling until it is either encoded or named as
-    /// derived. `compiled` is built from `source` alone by [`Self::new`].
-    pub(crate) fn canonical_form(&self) -> &[u8] {
-        let Self {
-            source,
-            compiled: _,
-        } = self;
-        source.as_bytes()
-    }
-
-    /// Returns the pattern as written by the rule author, without anchors.
-    pub fn source(&self) -> &str {
-        &self.source
-    }
-
-    fn accepts(&self, bytes: &[u8]) -> bool {
-        self.compiled.is_match(bytes)
-    }
-}
-
-impl fmt::Debug for AnchoredPattern {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "AnchoredPattern({:?})", self.source)
-    }
-}
-
-impl PartialEq for AnchoredPattern {
-    fn eq(&self, other: &Self) -> bool {
-        self.source == other.source
-    }
-}
-
-impl Eq for AnchoredPattern {}
-
-impl Serialize for AnchoredPattern {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(&self.source)
-    }
-}
-
-impl<'de> Deserialize<'de> for AnchoredPattern {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let raw = String::deserialize(d)?;
-        Self::new(&raw).map_err(serde::de::Error::custom)
-    }
-}
-
 /// What a single argument position accepts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
@@ -348,8 +251,6 @@ pub enum Matcher {
     },
     /// A named identifier class.
     Name(NameKind),
-    /// An anchored, size-bounded pattern.
-    Pattern(AnchoredPattern),
 }
 
 impl Matcher {
@@ -362,7 +263,6 @@ impl Matcher {
             Self::IntRange { lo, hi } => parse_i64(bytes).is_some_and(|v| v >= *lo && v <= *hi),
             Self::PathUnder { prefix } => path_is_under(bytes, prefix.as_bytes()),
             Self::Name(kind) => kind.accepts(bytes),
-            Self::Pattern(p) => p.accepts(bytes),
         }
     }
 
@@ -374,7 +274,6 @@ impl Matcher {
             Self::IntRange { lo, hi } => format!("integer in {lo}..={hi}"),
             Self::PathUnder { prefix } => format!("path under {prefix:?}"),
             Self::Name(kind) => format!("{kind:?}"),
-            Self::Pattern(p) => format!("pattern {:?}", p.source()),
         }
     }
 
@@ -410,8 +309,6 @@ impl Matcher {
             // Every name kind accepts one of these. Not relied on to prove two
             // kinds disjoint; see `exhausts`.
             Self::Name(_) => vec![Arg::from("a"), Arg::from("a.service")],
-            // A pattern's language cannot be enumerated here.
-            Self::Pattern(_) => Vec::new(),
         }
     }
 }
@@ -451,7 +348,7 @@ pub(crate) fn meet(a: &Matcher, b: &Matcher) -> Meet {
 /// decimal — which `name_kinds_hold_what_overlap_detection_relies_on` pins,
 /// so a change to a kind fails a test before it can make this lie.
 fn exhausts(a: &Matcher, b: &Matcher) -> bool {
-    use Matcher::{IntRange, Literal, Name, OneOf, PathUnder, Pattern};
+    use Matcher::{IntRange, Literal, Name, OneOf, PathUnder};
 
     match (a, b) {
         // A finite matcher's probes are everything it accepts.
@@ -470,9 +367,9 @@ fn exhausts(a: &Matcher, b: &Matcher) -> bool {
         // path just under it when it ends in `/`, is accepted by both.
         | (PathUnder { .. }, PathUnder { .. } | Name(_))
         | (Name(_), PathUnder { .. }) => true,
-        // Two name kinds are compared through representatives only, and a
-        // pattern not at all: failing the probes proves nothing.
-        (Name(_), Name(_)) | (Pattern(_), _) | (_, Pattern(_)) => false,
+        // Two name kinds are compared through representatives only: failing
+        // the probes proves nothing.
+        (Name(_), Name(_)) => false,
     }
 }
 
@@ -535,10 +432,21 @@ pub struct ArgSpec {
     /// A name for this position, used in traces and audit records.
     pub name: String,
     /// What the position accepts.
+    #[serde(deserialize_with = "matcher_or_migration")]
     pub matcher: Matcher,
     /// How many arguments the position consumes.
     #[serde(default)]
     pub repeat: Repeat,
+}
+
+/// A matcher, or [`PATTERN_REMOVED`] for one that names `pattern`, so an old
+/// rule file says what to do instead of "unknown variant".
+fn matcher_or_migration<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Matcher, D::Error> {
+    let value = toml::Value::deserialize(d)?;
+    if value.get("pattern").is_some() {
+        return Err(serde::de::Error::custom(PATTERN_REMOVED));
+    }
+    Matcher::deserialize(value).map_err(serde::de::Error::custom)
 }
 
 impl ArgSpec {
@@ -568,14 +476,6 @@ pub enum MatchError {
     #[error("argv does not match the rule's argument list: {reason}")]
     Shape {
         /// A human-readable account of the mismatch.
-        reason: String,
-    },
-    /// A pattern could not be compiled.
-    #[error("invalid pattern {pattern:?}: {reason}")]
-    Pattern {
-        /// The pattern as written.
-        pattern: String,
-        /// Why it was rejected.
         reason: String,
     },
     /// The argv exceeded the matcher's work bound.
@@ -1086,47 +986,6 @@ mod tests {
     }
 
     #[test]
-    fn patterns_are_anchored_so_they_cannot_substring_match() {
-        let p = AnchoredPattern::new("systemctl").unwrap();
-        assert!(p.accepts(b"systemctl"));
-        assert!(!p.accepts(b"evil-systemctl-wrapper"));
-        assert_eq!(p.source(), "systemctl");
-    }
-
-    #[test]
-    fn patterns_reject_author_supplied_anchors() {
-        for bad in ["^systemctl", "systemctl$"] {
-            let err = AnchoredPattern::new(bad).unwrap_err();
-            assert!(err.to_string().contains("anchored automatically"), "{err}");
-        }
-    }
-
-    #[test]
-    fn patterns_reject_invalid_expressions() {
-        let err = AnchoredPattern::new("a(").unwrap_err();
-        assert!(err.to_string().contains("invalid pattern"), "{err}");
-    }
-
-    #[test]
-    fn patterns_reject_expressions_over_the_size_limit() {
-        // A large bounded repetition compiles to a program bigger than the
-        // limit, which is exactly what the limit exists to refuse.
-        let huge = "(?:abcdefghij){1000}".repeat(40);
-        let err = AnchoredPattern::new(&huge).unwrap_err();
-        assert!(err.to_string().contains("invalid pattern"), "{err}");
-    }
-
-    #[test]
-    fn pattern_equality_and_debug_use_the_source() {
-        let a = AnchoredPattern::new("a+").unwrap();
-        let b = AnchoredPattern::new("a+").unwrap();
-        let c = AnchoredPattern::new("b+").unwrap();
-        assert_eq!(a, b);
-        assert_ne!(a, c);
-        assert_eq!(format!("{a:?}"), "AnchoredPattern(\"a+\")");
-    }
-
-    #[test]
     fn matcher_descriptions_name_the_position_type() {
         assert_eq!(lit("x").describe(), "literal \"x\"");
         assert_eq!(
@@ -1145,10 +1004,6 @@ mod tests {
             "path under \"/o\""
         );
         assert_eq!(Matcher::Name(NameKind::DebName).describe(), "DebName");
-        assert_eq!(
-            Matcher::Pattern(AnchoredPattern::new("a").unwrap()).describe(),
-            "pattern \"a\""
-        );
     }
 
     #[test]
@@ -1338,39 +1193,48 @@ mod tests {
     }
 
     #[test]
-    fn patterns_round_trip_and_reject_bad_input_during_deserialization() {
-        let spec: ArgSpec = toml::from_str(
-            r#"
-            name = "prop"
-            matcher = { pattern = "[A-Za-z]+" }
-            "#,
-        )
-        .unwrap();
-        assert!(spec.matcher.accepts(&Arg::from("ActiveState")));
-        let json = serde_json::to_string(&spec.matcher).unwrap();
-        assert!(json.contains("[A-Za-z]+"), "{json}");
-
+    fn a_pattern_matcher_is_refused_with_a_migration_hint() {
+        // Whatever its value: the kind is gone, and the error says what to use.
+        for value in ["\"[A-Za-z]+\"", "5", "{ x = 1 }"] {
+            let err = toml::from_str::<ArgSpec>(&format!(
+                "name = \"prop\"\nmatcher = {{ pattern = {value} }}\n"
+            ))
+            .unwrap_err();
+            assert!(err.to_string().contains(PATTERN_REMOVED), "{err}");
+        }
+        // Beside another kind too: the hint wins over "one kind per matcher".
         let err = toml::from_str::<ArgSpec>(
-            r#"
-            name = "prop"
-            matcher = { pattern = "^bad" }
-            "#,
+            "name = \"prop\"\nmatcher = { literal = \"x\", pattern = \"x\" }\n",
         )
         .unwrap_err();
-        assert!(err.to_string().contains("anchored automatically"), "{err}");
+        assert!(err.to_string().contains(PATTERN_REMOVED), "{err}");
     }
 
     #[test]
-    fn a_pattern_that_is_not_a_string_is_rejected() {
-        // Fail closed on a shape error too, not just a bad expression.
+    fn a_bad_matcher_still_names_what_is_wrong() {
+        let err =
+            toml::from_str::<ArgSpec>("name = \"p\"\nmatcher = { glob = \"*\" }\n").unwrap_err();
+        assert!(err.to_string().contains("unknown variant `glob`"), "{err}");
         let err = toml::from_str::<ArgSpec>(
-            r#"
-            name = "prop"
-            matcher = { pattern = 5 }
-            "#,
+            "name = \"p\"\nmatcher = { int-range = { lo = 1, hi = 2, step = 1 } }\n",
         )
         .unwrap_err();
-        assert!(err.to_string().contains("string"), "{err}");
+        assert!(err.to_string().contains("step"), "{err}");
+    }
+
+    #[test]
+    fn the_migration_hint_holds_through_any_format() {
+        // Every branch through one deserializer: a matcher no rule file can
+        // spell (TOML has no null) fails closed, `pattern` gets the hint, a
+        // bad kind is named, and a good one loads.
+        let parse = |text: &str| serde_json::from_str::<ArgSpec>(text);
+        assert!(parse(r#"{"name":"p","matcher":null}"#).is_err());
+        let err = parse(r#"{"name":"p","matcher":{"pattern":"x"}}"#).unwrap_err();
+        assert!(err.to_string().contains(PATTERN_REMOVED), "{err}");
+        let err = parse(r#"{"name":"p","matcher":{"glob":"*"}}"#).unwrap_err();
+        assert!(err.to_string().contains("glob"), "{err}");
+        let spec = parse(r#"{"name":"p","matcher":{"literal":"x"}}"#).unwrap();
+        assert_eq!(spec.matcher, lit("x"));
     }
 
     #[test]
@@ -1418,10 +1282,14 @@ mod tests {
             meet(&verbs, &Matcher::Name(NameKind::DebName)),
             Meet::Common("stop".into())
         );
-        // Decided even against a pattern, because a finite side can be listed.
-        let digits = Matcher::Pattern(AnchoredPattern::new("[0-9]+").unwrap());
-        assert_eq!(meet(&digits, &verbs), Meet::Disjoint);
-        assert_eq!(meet(&digits, &lit("42")), Meet::Common("42".into()));
+        // Decided even against a kind no probe decides, because a finite
+        // side can be listed.
+        let units = Matcher::Name(NameKind::UnitName);
+        assert_eq!(meet(&units, &verbs), Meet::Disjoint);
+        assert_eq!(
+            meet(&units, &lit("a.service")),
+            Meet::Common("a.service".into())
+        );
     }
 
     #[test]
@@ -1492,22 +1360,21 @@ mod tests {
 
     #[test]
     fn what_cannot_be_decided_is_undecided_rather_than_disjoint() {
-        let pattern = |source| Matcher::Pattern(AnchoredPattern::new(source).unwrap());
+        // Two kinds that share neither probe: `a` has no unit suffix, and a
+        // deb-name-literal takes no `.`.
         assert_eq!(
-            meet(&pattern("[a-z]+"), &pattern("[a-z]+")),
-            Meet::Undecided
-        );
-        assert_eq!(
-            meet(&pattern("[0-9]{3}"), &Matcher::Name(NameKind::UnitName)),
-            Meet::Undecided
-        );
-        assert_eq!(
-            meet(&Matcher::IntRange { lo: 1, hi: 9 }, &pattern("x")),
+            meet(
+                &Matcher::Name(NameKind::DebNameLiteral),
+                &Matcher::Name(NameKind::UnitName)
+            ),
             Meet::Undecided
         );
         // A probe that lands decides it, whatever the types.
         assert_eq!(
-            meet(&pattern("[a-z]+"), &Matcher::Name(NameKind::DebName)),
+            meet(
+                &Matcher::Name(NameKind::DebNameLiteral),
+                &Matcher::Name(NameKind::DebName)
+            ),
             Meet::Common("a".into())
         );
         assert_eq!(
