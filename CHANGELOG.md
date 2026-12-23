@@ -5,6 +5,28 @@ All notable changes to xudo are documented here. This project follows
 
 ## Unreleased
 
+### Security
+
+- The `any-deb-name` clause no longer runs the `regex` crate on an `apt-get`
+  operand. A hand-written reader takes the only syntax that can reach it
+  (`.` any byte, `+` one or more of the byte before, a run of `+` one `+`,
+  every other byte itself, ASCII case folded, searched anywhere in the name)
+  in one pass with no backtracking, at most one step per pattern byte per
+  name byte. It answers what the regex answered: `su.o`, `sud+o` and
+  `openssh-s.rver` still select protected packages, `g++` under `apt-get`
+  still matches the shipped protect rule as beta.3 documented, and an operand
+  the regex could not compile (a leading `+`) still counts as a match. One
+  narrowing: an operand longer than 64 bytes is a match without being read
+  (the regex already refused 66 dots under its size limit), so a dotted or
+  plus-bearing `apt-get` operand over 64 bytes is refused under a protect
+  rule. The clause's tests keep the `regex` crate as their oracle
+  (`the_hand_matcher_agrees_with_regex_on_every_plain_name`,
+  `su_o_and_sud_plus_o_still_select_sudo`,
+  `a_leading_plus_operand_counts_as_a_match`,
+  `a_long_dot_plus_run_stays_linear`, the `apt_regex` fuzz target, and a
+  deb-lane row where real `apt-get -s remove su.o` selects sudo and xudo
+  refuses it).
+
 ## 0.1.0-beta.3 - 2026-11-30
 
 ### Summary

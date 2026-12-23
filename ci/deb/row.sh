@@ -70,6 +70,40 @@ dpkg --no-act -Gr xudo >/tmp/dpkg-gr.log 2>&1 || fail "dpkg -Gr cluster spelling
 arch=$(dpkg --print-architecture)
 apt-get -s install "xudo:${arch}-" >/tmp/apt-arch-remove.log || fail "apt package:arch- removal spelling"
 grep -Fq 'Remv xudo' /tmp/apt-arch-remove.log || fail "apt package:arch- did not select removal"
+# apt-get reads a name that is no package as an unanchored regex, so su.o and
+# sud+o select sudo here. The shipped protect rule refuses both even under an
+# operator action that lets any deb-name through to apt-get remove.
+probe=/etc/xudo-regex-probe
+mkdir -m 755 "$probe"
+cp /etc/xudo/rules.d/00-protect.toml "$probe/"
+cat >"$probe/50-probe.toml" <<'EOF'
+[[action]]
+id = "probe.apt-get.remove"
+tier = "pkg-remove"
+exe = "/usr/bin/apt-get"
+args = [
+  { name = "simulate", matcher = { literal = "-s" } },
+  { name = "verb", matcher = { literal = "remove" } },
+  { name = "separator", matcher = { literal = "--" } },
+  { name = "pkg", matcher = { name = "deb-name" } },
+]
+EOF
+for name in su.o sud+o; do
+    apt-get -s remove -- "$name" >/tmp/apt-regex.log 2>&1 || true
+    grep -Eq "selecting 'sudo[^']*' for regex '$name'" /tmp/apt-regex.log || { cat /tmp/apt-regex.log >&2; fail "apt-get did not read $name as a regex selecting sudo"; }
+    set +e
+    xudo --rules "$probe" --output json explain -- /usr/bin/apt-get -s remove -- "$name" >/tmp/regex-explain.json 2>&1
+    rc=$?
+    set -e
+    [ "$rc" -ne 0 ] || fail "xudo allowed apt-get remove $name"
+    grep -Fq '"denial": "deny_rule"' /tmp/regex-explain.json || { cat /tmp/regex-explain.json >&2; fail "apt-get remove $name was not refused by a deny rule"; }
+    grep -Fq 'xudo.protect.pkg-remove' /tmp/regex-explain.json || fail "apt-get remove $name was not refused by xudo.protect.pkg-remove"
+done
+# The same action still admits a name whose regex reading selects nothing protected.
+xudo --rules "$probe" --output json explain -- /usr/bin/apt-get -s remove -- python3.x >/tmp/regex-explain.json 2>&1 || true
+grep -Fq '"action": "probe.apt-get.remove"' /tmp/regex-explain.json || { cat /tmp/regex-explain.json >&2; fail "the probe action did not decide python3.x"; }
+! grep -Fq '"denial": "deny_rule"' /tmp/regex-explain.json || fail "the protect rule refused python3.x"
+rm -r "$probe"
 doctor_out=$(xudo doctor)
 printf '%s\n' "$doctor_out" | grep -Fq 'sudoers xudo managed rule at /etc/sudoers.d/xudo' || fail "doctor did not report xudo's installed sudoers rule"
 # /usr/share/xudo is not excluded by Ubuntu's path-exclude=/usr/share/doc/*.

@@ -743,6 +743,13 @@ if no
 existed.
 .B apt
 reads none of them as a regex, so for it they are compared exactly.
+Under
+.BR apt\-get ,
+an operand longer than 64 bytes that contains
+.B .
+or
+.B +
+is not read and counts as a match.
 .PP
 These name checks see only the explicit argv operands. They cannot identify
 indirect removals, such as an apt conflict that removes

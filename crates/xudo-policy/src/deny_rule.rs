@@ -80,10 +80,11 @@ fn deb_name(argument: &[u8]) -> &[u8] {
 /// what is left as an unanchored, case-insensitive POSIX regular expression
 /// (`su.o` selects `sudo`, `openssh-s.rver` selects `openssh-server`, `sud+o`
 /// selects `sudo`). Both the stripped and the unstripped operand are tried,
-/// since which one `apt-get` reads depends on the archive. Only plain names
-/// reach a regex here (anything else is denied as ambiguous before this), and
-/// their only metacharacters are `.` and `+`; a pattern the `regex` crate
-/// does not accept counts as a match.
+/// since which one `apt-get` reads depends on the archive. A plain name's
+/// only metacharacters are `.` and `+` (one with any other is denied as
+/// ambiguous before this); in anything else that gets here, an option say,
+/// every other byte reads as itself. A pattern glibc would refuse (a leading
+/// `+`) counts as a match.
 fn apt_regex_selects(argument: &[u8], names: &[String]) -> bool {
     let unstripped = argument
         .split(|byte| matches!(byte, b':' | b'=' | b'/'))
@@ -95,27 +96,114 @@ fn apt_regex_selects(argument: &[u8], names: &[String]) -> bool {
         .any(|operand| plain_name_regex_matches(operand, names))
 }
 
+/// Longest operand read as a regex. A longer one counts as a match: the
+/// `regex` crate this replaced refused 66 dots under its 64 KiB size limit,
+/// and an operand it could not compile counted as a match, so every operand
+/// it refused is still refused, and the work per name stays bounded.
+pub const MAX_REGEX_OPERAND: usize = 64;
+
 /// `operand`, read the way glibc's `regcomp(REG_EXTENDED | REG_ICASE)` reads a
 /// plain package name (`.` any byte, `+` one or more of what precedes it, a
-/// run of `+` one `+`), searched for anywhere in each of `names`.
-fn plain_name_regex_matches(operand: &[u8], names: &[String]) -> bool {
-    let mut pattern = String::new();
+/// run of `+` one `+`), searched for anywhere in each of `names`. Every other
+/// byte is itself, ASCII letters in either case. A leading `+` repeats
+/// nothing, and such an operand, like one longer than
+/// [`MAX_REGEX_OPERAND`], counts as a match. `names` are deb-name-literals,
+/// so they are ASCII with no newline.
+pub fn plain_name_regex_matches(operand: &[u8], names: &[String]) -> bool {
+    let mut steps = 0;
+    selects(operand, names, &mut steps)
+}
+
+fn selects(operand: &[u8], names: &[String], steps: &mut usize) -> bool {
+    regex_tokens(operand).is_none_or(|tokens| {
+        names
+            .iter()
+            .any(|name| search(&tokens, name.as_bytes(), steps))
+    })
+}
+
+/// What one pattern position consumes: exactly one byte of the name.
+#[derive(Clone, Copy)]
+enum Atom {
+    /// `.`: any byte but a newline.
+    Any,
+    /// An ASCII byte, held lowercase, compared without case.
+    Byte(u8),
+    /// A byte above ASCII: the regex read it as a Latin-1 character, which
+    /// no ASCII name contains.
+    Never,
+}
+
+impl Atom {
+    fn accepts(self, byte: u8) -> bool {
+        match self {
+            Self::Any => byte != b'\n',
+            Self::Byte(own) => byte.to_ascii_lowercase() == own,
+            Self::Never => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Token {
+    atom: Atom,
+    /// Followed by `+`: one or more.
+    repeat: bool,
+}
+
+/// The pattern, or `None` where the old regex failed to compile.
+fn regex_tokens(operand: &[u8]) -> Option<Vec<Token>> {
+    if operand.len() > MAX_REGEX_OPERAND {
+        return None;
+    }
+    let mut tokens: Vec<Token> = Vec::new();
     let mut previous = None;
-    for byte in operand {
+    for &byte in operand {
         match (byte, previous) {
             (b'+', Some(b'+')) => {}
-            (b'.' | b'+', _) => pattern.push(char::from(*byte)),
-            _ => pattern.push_str(&regex::escape(&char::from(*byte).to_string())),
+            // A leading `+` repeats nothing: `?` ends the read.
+            (b'+', _) => tokens.last_mut()?.repeat = true,
+            _ => tokens.push(Token {
+                atom: match byte {
+                    b'.' => Atom::Any,
+                    _ if byte.is_ascii() => Atom::Byte(byte.to_ascii_lowercase()),
+                    _ => Atom::Never,
+                },
+                repeat: false,
+            }),
         }
-        previous = Some(*byte);
+        previous = Some(byte);
     }
-    regex::bytes::RegexBuilder::new(&pattern)
-        .case_insensitive(true)
-        .size_limit(1 << 16)
-        .build()
-        .map_or(true, |regex| {
-            names.iter().any(|name| regex.is_match(name.as_bytes()))
-        })
+    Some(tokens)
+}
+
+/// Unanchored search of `name` for `tokens`, one pass, no backtracking.
+/// `live[j]` says the first `j` tokens match a run of the name ending at the
+/// current byte; every byte costs one step per token, so the work is
+/// `name.len() * tokens.len()` at most, counted in `steps`.
+fn search(tokens: &[Token], name: &[u8], steps: &mut usize) -> bool {
+    let mut live: Vec<bool> = std::iter::once(true)
+        .chain(tokens.iter().map(|_| false))
+        .collect();
+    if live.last() == Some(&true) {
+        // No tokens: the empty pattern matches every name.
+        return true;
+    }
+    for &byte in name {
+        let next: Vec<bool> = std::iter::once(true)
+            .chain(tokens.iter().zip(&live).zip(live.iter().skip(1)).map(
+                |((token, &before), &after)| {
+                    *steps = steps.saturating_add(1);
+                    token.atom.accepts(byte) && (before || (token.repeat && after))
+                },
+            ))
+            .collect();
+        if next.last() == Some(&true) {
+            return true;
+        }
+        live = next;
+    }
+    false
 }
 
 /// Apt accepts several pattern syntaxes in package operands. A token that is
@@ -299,7 +387,13 @@ pub fn evaluate_deny_rules<'a>(
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+    #![allow(
+        clippy::unwrap_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::integer_division
+    )]
 
     use super::*;
 
@@ -503,6 +597,92 @@ mod tests {
         assert!(!plain_name_regex_matches(b"sud.o", &names));
         // Only operands with `.` or `+` are read as a regex at all.
         assert!(!apt_regex_selects(b"sud", &names));
+    }
+
+    #[test]
+    fn su_o_and_sud_plus_o_still_select_sudo() {
+        let names = ["xudo", "sudo", "rsyslog", "openssh-server"].map(String::from);
+        for operand in [
+            "su.o",
+            "sud+o",
+            "sud++o",
+            "SU.O",
+            "openssh-s.rver",
+            "s.+o",
+            "x.do",
+        ] {
+            assert!(
+                plain_name_regex_matches(operand.as_bytes(), &names),
+                "{operand}"
+            );
+        }
+        for operand in [
+            "su.do",
+            "sudd+o",
+            "openssh-s.rvers",
+            "python3.13",
+            "libstdc++6",
+        ] {
+            assert!(
+                !plain_name_regex_matches(operand.as_bytes(), &names),
+                "{operand}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_leading_plus_operand_counts_as_a_match() {
+        // glibc and the regex crate refuse a `+` that repeats nothing; such an
+        // operand was always denied, and still is, whatever follows it.
+        let names = ["sudo".to_owned()];
+        for operand in ["+", "++", "+zzz", "++.q"] {
+            assert!(
+                plain_name_regex_matches(operand.as_bytes(), &names),
+                "{operand}"
+            );
+        }
+        assert!(protected_install_denied(b"/usr/bin/apt-get", "+"));
+    }
+
+    #[test]
+    fn a_long_dot_plus_run_stays_linear() {
+        // A backtracking engine takes exponential time on `.+` runs against a
+        // name they cannot match; this one costs one step per token per byte.
+        let name = "a".repeat(255);
+        let names = [name.clone()];
+        let operand = ".+".repeat(MAX_REGEX_OPERAND / 2).into_bytes();
+        let tokens = regex_tokens(&operand).unwrap();
+        assert_eq!(tokens.len(), MAX_REGEX_OPERAND / 2);
+        let mut steps = 0;
+        assert!(!search(&tokens, &name.as_bytes()[..31], &mut steps));
+        assert_eq!(steps, 31 * tokens.len());
+        let mut steps = 0;
+        assert!(selects(&operand, &names, &mut steps));
+        assert!(steps <= name.len() * tokens.len(), "{steps}");
+        // One byte over the cap is not read at all: it is a match, for free.
+        let mut steps = 0;
+        let long = ".+".repeat(MAX_REGEX_OPERAND / 2 + 1).into_bytes();
+        assert!(selects(&long[..=MAX_REGEX_OPERAND], &names, &mut steps));
+        assert_eq!(steps, 0);
+    }
+
+    #[test]
+    fn hand_matcher_atoms_read_each_byte_as_the_regex_did() {
+        let names = ["sudo".to_owned()];
+        // The empty pattern matches every name; a newline is no `.`.
+        assert!(plain_name_regex_matches(b"", &names));
+        assert!(!plain_name_regex_matches(b".", &["\n".to_owned()]));
+        assert!(plain_name_regex_matches(b"\n", &["\n".to_owned()]));
+        // A byte above ASCII was a Latin-1 character: no ASCII name has one.
+        assert!(!plain_name_regex_matches(b"su\xe4o", &names));
+        assert!(!plain_name_regex_matches(b"s\xe4+", &names));
+        // Case folds for letters only, and both ways.
+        assert!(plain_name_regex_matches(b"SuD.", &names));
+        assert!(plain_name_regex_matches(b"d", &["D".to_owned()]));
+        assert!(!plain_name_regex_matches(b"_", &["-".to_owned()]));
+        // A name shorter than the pattern, and no names at all.
+        assert!(!plain_name_regex_matches(b"sudo.", &names));
+        assert!(!plain_name_regex_matches(b"s.", &[]));
     }
 
     #[test]
