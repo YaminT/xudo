@@ -2,7 +2,12 @@
 //! reference written here: recursive backtracking straight off the operand
 //! bytes, slow on purpose and short enough to check by eye.
 //!
-//! What the reference reads, as glibc's `regcomp(REG_EXTENDED | REG_ICASE)`
+//! The reference is the reader as it was when it replaced the `regex` crate.
+//! The reader since counts any byte outside a package name's own (ASCII
+//! letters, digits, `.`, `_`, `@`, `+`, `-`) as a match, since glibc reads
+//! `\`, `{` and `|` as more than themselves and folds the case of non-ASCII
+//! bytes under a UTF-8 locale; so it must answer the reference or "match",
+//! and "match" only for such a byte. What the reference reads, as glibc's `regcomp(REG_EXTENDED | REG_ICASE)`
 //! and the `regex` crate the reader replaced both read a plain package name:
 //! `.` is any byte but a newline, `+` is one or more of the byte before it
 //! and a run of `+` is one `+`, an ASCII letter matches either case, every
@@ -64,10 +69,17 @@ fn reference(operand: &[u8], names: &[String]) -> bool {
     })
 }
 
+/// Whether a byte of `operand` is one the reader no longer reads.
+fn unread(operand: &[u8]) -> bool {
+    !operand
+        .iter()
+        .all(|byte| byte.is_ascii_alphanumeric() || b"._@+-".contains(byte))
+}
+
 fn agree(operand: &[u8], names: &[String]) {
     assert_eq!(
         plain_name_regex_matches(operand, names),
-        reference(operand, names),
+        unread(operand) || reference(operand, names),
         "{:?} in {names:?}",
         operand.escape_ascii().to_string()
     );
@@ -142,9 +154,10 @@ fn the_reference_reads_the_cases_apt_get_was_seen_to_read() {
 #[test]
 fn the_hand_matcher_agrees_with_the_reference_on_every_short_operand() {
     // Every operand up to two bytes over the deb-name alphabet, and up to
-    // four over a smaller one with case, `_`, and a byte above ASCII.
+    // four over a smaller one with case, `_`, `@`, a byte above ASCII and
+    // two bytes glibc reads as more than themselves.
     let full: Vec<u8> = (b'a'..=b'z').chain(b'0'..=b'9').chain(*b".+-").collect();
-    let small = b"sudoS-_.+\xe4";
+    let small = b"sudoS-_.+@\xe4\\{";
     let names = names();
     let mut operands: Vec<Vec<u8>> = vec![Vec::new()];
     for (alphabet, depth) in [(&full[..], 2), (&small[..], 4)] {
@@ -208,6 +221,15 @@ proptest! {
         names in prop::collection::vec(name(), 0..4),
     ) {
         agree(&operand, &names);
+    }
+
+    #[test]
+    fn every_operand_the_old_reader_selected_is_still_selected(
+        operand in prop::collection::vec(any::<u8>(), 0..=MAX_REGEX_OPERAND + 4),
+        names in prop::collection::vec(name(), 0..4),
+    ) {
+        // The narrowing may only add matches: a deny never turns into none.
+        prop_assert!(!reference(&operand, &names) || plain_name_regex_matches(&operand, &names));
     }
 
     #[test]

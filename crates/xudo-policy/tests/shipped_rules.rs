@@ -15,6 +15,7 @@ use proptest::prelude::*;
 use xudo_policy::{
     Arg, Argv, CallerFacts, CapabilityClass, Classification, DenialCode, HarnessFile, Matcher,
     NameKind, Request, RuleFile, RuleSet, Verdict, engine::Settings, evaluate_command,
+    evaluate_deny_rules,
 };
 
 /// Each shipped file, paired with the name it has on disk.
@@ -1609,6 +1610,50 @@ fn apt_get_install_of_a_regex_looking_name_has_no_rule() {
         install_command("/usr/bin/apt", &["sudo."]).verdict,
         Verdict::Deny
     );
+}
+
+#[test]
+fn a_dotted_or_plus_name_keeps_its_decision_through_the_shipped_rules() {
+    // The apt-get reader counts a byte no package name has, and a qualifier
+    // that is no plain architecture, as a match. Real names have neither, so
+    // their decisions stay: every one installs through apt, and the protect
+    // rules match through apt-get only `g++`, as beta.3 documented.
+    let rules = load_all();
+    let protected = |exe: &str, name: &str| {
+        !evaluate_deny_rules(
+            rules.deny_rules(),
+            exe.as_bytes(),
+            &Argv::new(install_argv(&[name])),
+        )
+        .is_empty()
+    };
+    for name in [
+        "g++",
+        "libstdc++6",
+        "libsigc++-2.0-0v5",
+        "python3.12",
+        "python3.13",
+        "ba.h",
+        "libpng16-16",
+        "x11-utils",
+    ] {
+        assert_eq!(
+            install_command("/usr/bin/apt", &[name]).verdict,
+            Verdict::Allow,
+            "{name}"
+        );
+        assert_eq!(
+            verdict("xudo.pkg.dry-run-install", &["-s", "install", "--", name]),
+            Verdict::Allow,
+            "{name}"
+        );
+        assert!(!protected("/usr/bin/apt", name), "{name}");
+        assert_eq!(protected("/usr/bin/apt-get", name), name == "g++", "{name}");
+    }
+    for name in ["ripgrep:amd64", "ripgrep:amd64=1:2.3-4", "ripgrep/stable"] {
+        assert!(!protected("/usr/bin/apt-get", name), "{name}");
+    }
+    assert!(protected("/usr/bin/apt-get", "zzz:a|gpgv"));
 }
 
 #[test]

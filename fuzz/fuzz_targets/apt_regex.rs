@@ -1,5 +1,7 @@
 //! Fuzz the apt-get deny clause's hand-written regex reader against the
-//! `regex` crate it replaced: the operand, then NUL-separated names.
+//! `regex` crate it replaced: the operand, then NUL-separated names. The
+//! reader counts a byte outside a package name's own as a match without
+//! reading; every other operand within the cap gets the regex's answer.
 
 #![no_main]
 
@@ -35,7 +37,12 @@ fuzz_target!(|data: &[u8]| {
         .filter_map(|name| String::from_utf8(name.to_vec()).ok())
         .collect();
     let hand = plain_name_regex_matches(operand, &names);
-    if operand.len() <= MAX_REGEX_OPERAND {
+    let unread = !operand
+        .iter()
+        .all(|byte| byte.is_ascii_alphanumeric() || b"._@+-".contains(byte));
+    if unread {
+        assert!(hand, "an operand with a byte the reader does not read must match");
+    } else if operand.len() <= MAX_REGEX_OPERAND {
         assert_eq!(hand, oracle(operand, &names), "hand reader and regex disagree");
     } else {
         assert!(hand, "an operand over the cap must count as a match");

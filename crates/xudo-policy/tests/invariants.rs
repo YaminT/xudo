@@ -247,7 +247,7 @@ fn arb_outcome() -> impl Strategy<Value = Outcome> {
 const WAIVER: &str = "a generated technique for the property tests: the matchers pin every operand to a literal or a name, so the program cannot be steered at all";
 
 /// Lists `labels` on `action` the way a loadable harness rule is written: no
-/// `path-under` or `pattern` matcher, not human-only, and a waiver where the
+/// `path-under` matcher, not human-only, and a waiver where the
 /// program needs one. An empty list takes all of that back off.
 fn set_harness(action: &mut Action, labels: Vec<String>) {
     action.gtfobins_waiver = (!labels.is_empty()).then(|| WAIVER.to_owned());

@@ -42,6 +42,20 @@ All notable changes to xudo are documented here. This project follows
   against the `regex` crate it replaced, which only the separate fuzz
   workspace still depends on, and a deb-lane row shows real
   `apt-get -s remove su.o` selecting sudo and xudo refusing it.
+- The same clause now also counts as a match an `apt-get` operand with `.`
+  or `+` and any byte outside ASCII letters, digits, `.`, `_`, `@`, `+` and
+  `-`: glibc reads `\`, `{` and `}` as more than themselves (`g\wg+v` and
+  `gpg+v{1}` select gpgv), and under a UTF-8 locale folds the case of a byte
+  above ASCII (`libſepol.` selects libsepol2). On either front end it counts
+  an operand whose `:arch` qualifier is anything but lowercase letters,
+  digits and `-` as a match: apt keeps `zzz:a|gpgv` whole and apt-get reads
+  it as a regex that selects gpgv; `x:|` selects every package. Both only
+  add matches, and no name a shipped action accepts changes decision
+  (`a_backslash_operand_counts_as_a_match`, `a_brace_operand_counts_as_a_match`,
+  `a_non_ascii_operand_counts_as_a_match`,
+  `a_pipe_after_a_colon_counts_as_a_match`,
+  `every_operand_the_old_reader_selected_is_still_selected`,
+  `a_dotted_or_plus_name_keeps_its_decision_through_the_shipped_rules`).
 
 ### Fixed
 

@@ -765,7 +765,38 @@ an operand longer than 64 bytes that contains
 .B .
 or
 .B +
-is not read and counts as a match.
+is not read and counts as a match, and so does one that contains
+.B .
+or
+.B +
+and any byte other than an ASCII letter, a digit,
+.BR . ,
+.BR _ ,
+.BR @ ,
+.BR + ,
+or
+.BR \- :
+glibc reads
+.B \e
+and
+.B {
+as more than themselves, and folds the case of a byte above ASCII under a
+UTF\-8 locale.
+On either front end, an operand whose architecture qualifier (what follows the
+last
+.B :
+once a version or suite is cut at the last
+.B =
+or
+.BR / )
+holds anything but lowercase letters, digits and
+.B \-
+counts as a match:
+.B apt\-get
+reads
+.B zzz:a|gpgv
+whole, as a regex that selects
+.BR gpgv .
 .PP
 These name checks see only the explicit argv operands. They cannot identify
 indirect removals, such as an apt conflict that removes
