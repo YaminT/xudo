@@ -1,0 +1,7 @@
+[[action]]
+id = "fuzz.prefix"
+tier = "diag-read"
+exe = "/usr/bin/foo"
+args = [
+  { name = "value", matcher = { int-range = { prefix = "k==", lo = 1, hi = 2 } } },
+]

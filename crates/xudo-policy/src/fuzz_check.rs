@@ -263,12 +263,18 @@ fn samples(matcher: &Matcher) -> Vec<Arg> {
     match matcher {
         Matcher::Literal(want) => vec![Arg::from(want.as_str())],
         Matcher::OneOf(options) => options.iter().map(|o| Arg::from(o.as_str())).collect(),
-        Matcher::IntRange { lo, hi } => {
+        Matcher::IntRange { prefix, lo, hi } => {
+            let head = prefix.as_deref().unwrap_or_default();
             let (lo, hi) = (i128::from(*lo), i128::from(*hi));
             let mid = lo.saturating_add(hi) >> 1;
             [lo, hi, mid, lo.saturating_sub(1), hi.saturating_add(1), 0]
                 .into_iter()
-                .map(|value| Arg::new(value.to_string()))
+                .map(|value| Arg::new(format!("{head}{value}")))
+                .chain([
+                    // A second `=` and a missing prefix, the edges a prefix adds.
+                    Arg::new(format!("{head}1={hi}")),
+                    Arg::new(hi.to_string()),
+                ])
                 .collect()
         }
         Matcher::PathUnder { prefix } => {
@@ -666,7 +672,11 @@ mod tests {
 
     #[test]
     fn samples_show_each_matchers_edges() {
-        let range = Matcher::IntRange { lo: -2, hi: 9 };
+        let range = Matcher::IntRange {
+            prefix: None,
+            lo: -2,
+            hi: 9,
+        };
         let edges: BTreeSet<Vec<u8>> = samples(&range)
             .iter()
             .map(|arg| arg.as_bytes().to_vec())

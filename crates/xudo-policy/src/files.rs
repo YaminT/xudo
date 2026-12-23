@@ -643,8 +643,16 @@ fn put_matcher(out: &mut Vec<u8>, matcher: &Matcher) {
                 put(out, option.as_bytes());
             }
         }
-        Matcher::IntRange { lo, hi } => {
-            put(out, b"int-range");
+        Matcher::IntRange { prefix, lo, hi } => {
+            // No prefix keeps the original encoding, so a rule set without one
+            // keeps its generation hash.
+            match prefix {
+                None => put(out, b"int-range"),
+                Some(prefix) => {
+                    put(out, b"int-range-prefix");
+                    put(out, prefix.as_bytes());
+                }
+            }
             put(out, &lo.to_be_bytes());
             put(out, &hi.to_be_bytes());
         }
@@ -1385,6 +1393,57 @@ args = [
         );
     }
 
+    fn one_range(prefix: &str) -> Vec<Action> {
+        RuleSet::from_toml(
+            "f.toml",
+            &format!(
+                "[[action]]\nid = \"a.range\"\ntier = \"sys-tunable\"\nexe = \"/usr/bin/true\"\nargs = [\n  {{ name = \"v\", matcher = {{ int-range = {{ {prefix}lo = 1, hi = 9 }} }} }},\n]\n"
+            ),
+        )
+        .unwrap()
+        .actions()
+        .to_vec()
+    }
+
+    #[test]
+    fn the_prefix_enters_the_generation_hash() {
+        let digests: Vec<String> = [
+            "",
+            "prefix = \"a=\", ",
+            "prefix = \"b=\", ",
+            "prefix = \"c=\", ",
+        ]
+        .iter()
+        .map(|prefix| digest(&one_range(prefix)[0]))
+        .collect();
+        for (i, a) in digests.iter().enumerate() {
+            for b in &digests[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+    }
+
+    #[test]
+    fn an_int_range_without_prefix_hashes_as_before() {
+        // `a.one` holds an int-range and no prefix: its digest was pinned
+        // before the field existed, and must not move. The value changed once,
+        // when the `pattern` argument left the fixture with the matcher: the
+        // pre-prefix code, given this same fixture, produces the same digest,
+        // so the int-range framing itself did not move.
+        assert_eq!(
+            digest(&fixed_actions()[0]),
+            "ce71f892d9f2874857846bd3d65314177e84119dd1b011f595bf35e8e08d1ccb"
+        );
+        assert_eq!(
+            fixed_actions()[0].args[2].matcher,
+            Matcher::IntRange {
+                prefix: None,
+                lo: -5,
+                hi: 9
+            }
+        );
+    }
+
     #[test]
     fn where_an_action_sits_is_not_in_its_canonical_form() {
         let mut moved = fixed_actions();
@@ -1485,7 +1544,11 @@ args = [
             prop_oneof![
                 "[a-z/]{0,4}".prop_map(Matcher::Literal),
                 proptest::collection::vec("[a-z]{0,3}", 0..3).prop_map(Matcher::OneOf),
-                (-3i64..3, 0i64..6).prop_map(|(lo, hi)| Matcher::IntRange { lo, hi }),
+                (-3i64..3, 0i64..6).prop_map(|(lo, hi)| Matcher::IntRange {
+                    prefix: None,
+                    lo,
+                    hi
+                }),
                 "[a-z/]{0,4}".prop_map(|prefix| Matcher::PathUnder { prefix }),
                 proptest::sample::select(ALL_NAME_KINDS.to_vec()).prop_map(Matcher::Name),
             ]

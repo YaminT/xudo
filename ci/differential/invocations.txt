@@ -31,7 +31,7 @@
 /usr/bin/apt-get -y remove -- build-essential
 
 # sys-tunable: an enumerated key in range, a code-execution key, a file-driven form.
-/usr/sbin/sysctl -q -w vm.max_map_count 262144
+/usr/sbin/sysctl -q -w vm.max_map_count=262144
 /usr/sbin/sysctl -q -w kernel.core_pattern |/bin/sh
 /usr/sbin/sysctl -p
 /usr/bin/timedatectl set-ntp false
