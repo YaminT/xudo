@@ -2136,7 +2136,14 @@ exe = "true"
         with_args(
             "walk",
             vec![
-                spec("num", Matcher::IntRange { lo: 1, hi: 2 }),
+                spec(
+                    "num",
+                    Matcher::IntRange {
+                        prefix: None,
+                        lo: 1,
+                        hi: 2,
+                    },
+                ),
                 spec(
                     "path",
                     Matcher::PathUnder {
@@ -2185,7 +2192,14 @@ exe = "true"
             "range",
             vec![
                 spec("verb", start.clone()),
-                spec("n", Matcher::IntRange { lo: 1, hi: 2 }),
+                spec(
+                    "n",
+                    Matcher::IntRange {
+                        prefix: None,
+                        lo: 1,
+                        hi: 2,
+                    },
+                ),
             ],
         );
         let path = with_args(

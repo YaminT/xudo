@@ -171,7 +171,11 @@ fn arb_specs() -> impl Strategy<Value = Vec<ArgSpec>> {
         )),
         Just(ArgSpec::one(
             "port",
-            Matcher::IntRange { lo: 1, hi: 65_535 }
+            Matcher::IntRange {
+                prefix: None,
+                lo: 1,
+                hi: 65_535
+            }
         )),
         Just(ArgSpec::one(
             "path",
@@ -948,9 +952,21 @@ fn arb_overlapping_matcher() -> impl Strategy<Value = Matcher> {
         Just(Matcher::Literal("a.service".into())),
         Just(Matcher::OneOf(vec!["restart".into(), "stop".into()])),
         Just(Matcher::OneOf(vec!["-y".into(), "--yes".into()])),
-        Just(Matcher::IntRange { lo: 1, hi: 100 }),
-        Just(Matcher::IntRange { lo: -5, hi: 5 }),
-        Just(Matcher::IntRange { lo: 100, hi: 200 }),
+        Just(Matcher::IntRange {
+            prefix: None,
+            lo: 1,
+            hi: 100
+        }),
+        Just(Matcher::IntRange {
+            prefix: None,
+            lo: -5,
+            hi: 5
+        }),
+        Just(Matcher::IntRange {
+            prefix: None,
+            lo: 100,
+            hi: 200
+        }),
         Just(Matcher::PathUnder {
             prefix: "/opt".into()
         }),
@@ -1415,7 +1431,7 @@ fn arb_parametric_matcher() -> impl Strategy<Value = Matcher> {
         1 => Just(-i64::MAX),
     ];
     prop_oneof![
-        2 => (bound.clone(), bound).prop_map(|(lo, hi)| Matcher::IntRange { lo, hi }),
+        2 => (bound.clone(), bound).prop_map(|(lo, hi)| Matcher::IntRange { prefix: None, lo, hi }),
         4 => prop::sample::select(PREFIXES).prop_map(|prefix| Matcher::PathUnder {
             prefix: prefix.to_owned()
         }),

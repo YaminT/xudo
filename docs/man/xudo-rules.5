@@ -445,6 +445,23 @@ No leading
 .BR + ,
 no surrounding space, no underscores, and no leading zero on a multi-digit
 number.
+An optional
+.B prefix
+is a fixed string the argument must start with; the integer follows it, so
+.B { int\-range = { prefix = "vm.max_map_count=", lo = 65530, hi = 2147483647 } }
+accepts
+.B vm.max_map_count=262144
+and nothing else.
+Use it for a tool that reads one
+.IB key = value
+operand: procps
+.B sysctl \-w
+reads every operand that way and refuses a separate value.
+A second
+.B =
+is not an integer, so
+.B k=1=2
+is refused.
 .TP
 .B path\-under
 An absolute path lexically equal to

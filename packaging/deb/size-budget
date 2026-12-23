@@ -1,0 +1,10 @@
+# Size budget of the .deb, in bytes, one line per architecture:
+#   <arch> <ceiling> <ratchet>
+#
+# ceiling: the end state the owner set on 2026-12-14 (amd64 2.2 MB, arm64 1.9 MB).
+# ratchet: the limit `just deb-test` enforces today. It starts at the size
+#          measured on 2026-12-14 plus 1 % and is only ever lowered, in the
+#          same change that shrinks the package. Never raise it.
+# `ci/size/check.sh --final` (the release gate) enforces the lower of the two.
+amd64 2200000 2391470
+arm64 1900000 2077651
