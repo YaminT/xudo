@@ -36,13 +36,6 @@ authors = ["xudo contributors"]
 
 [workspace.dependencies]
 bstr = { version = "1", default-features = false, features = ["alloc"] }
-# A dev-dependency only: the oracle for the apt-get deny clause's own reader.
-# Nothing that ships links it.
-regex = { version = "1", default-features = false, features = [
-  "std",
-  "perf",
-  "unicode-case",
-] }
 serde = { version = "1", default-features = false, features = [
   "std",
   "derive",
@@ -65,8 +58,6 @@ clap = { version = "4", default-features = false, features = [
   "error-context",
   "wrap_help",
 ] }
-assert_cmd = "2"
-predicates = "3"
 
 # Lints are declared once here and inherited by every crate via
 # `[lints] workspace = true`, so a member cannot relax them. A panic in a

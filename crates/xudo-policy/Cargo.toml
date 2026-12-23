@@ -19,8 +19,6 @@ toml.workspace = true
 [dev-dependencies]
 insta.workspace = true
 proptest.workspace = true
-# The apt-get deny clause's oracle: the regex it replaced.
-regex.workspace = true
 serde_json.workspace = true
 
 [lints]

@@ -11,14 +11,16 @@
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
-    clippy::indexing_slicing
+    clippy::indexing_slicing,
+    // Every program here is named by an absolute path.
+    clippy::disallowed_methods
 )]
 
 use std::io::{Read, Write};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 
-use assert_cmd::Command;
+use std::process::Command;
 use xudo::watch::{Answer, BrokerResponse, WIRE_SCHEMA_VERSION};
 use xudo_policy::{Decision, DenialCode};
 use xudo_tests::root_lane::root_guard;

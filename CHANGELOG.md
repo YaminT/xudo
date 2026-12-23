@@ -32,15 +32,29 @@ All notable changes to xudo are documented here. This project follows
   narrowing: an operand longer than 64 bytes is a match without being read
   (the regex already refused 66 dots under its size limit), so a dotted or
   plus-bearing `apt-get` operand over 64 bytes is refused under a protect
-  rule. The clause's tests keep the `regex` crate as their oracle
-  (`the_hand_matcher_agrees_with_regex_on_every_plain_name`,
+  rule. The clause's tests check it against a naive backtracking reference
+  written in the test itself
+  (`the_hand_matcher_agrees_with_the_reference_on_every_plain_name`,
+  `the_reference_reads_the_cases_apt_get_was_seen_to_read`,
   `su_o_and_sud_plus_o_still_select_sudo`,
   `a_leading_plus_operand_counts_as_a_match`,
-  `a_long_dot_plus_run_stays_linear`, the `apt_regex` fuzz target, and a
-  deb-lane row where real `apt-get -s remove su.o` selects sudo and xudo
-  refuses it).
+  `a_long_dot_plus_run_stays_linear`), the `apt_regex` fuzz target checks it
+  against the `regex` crate it replaced, which only the separate fuzz
+  workspace still depends on, and a deb-lane row shows real
+  `apt-get -s remove su.o` selecting sudo and xudo refusing it.
 
 ### Fixed
+
+- The dependency list each shipped binary embeds (cargo-auditable) named
+  `regex-automata`, `regex-syntax` and `aho-corasick`, which no binary links,
+  so the SBOM check failed. The test-only `assert_cmd` asked for `bstr` with
+  its default features, and `cargo metadata` merges features across test and
+  shipped code, so the audit data saw `bstr`'s optional `regex-automata`
+  edge. The binary tests now run their binary with `std::process::Command`.
+  `assert_cmd`, `predicates`, `predicates-core`, `predicates-tree`,
+  `difflib`, `float-cmp`, `normalize-line-endings`, `termtree`, `regex`,
+  `regex-automata` and `aho-corasick` are gone from `Cargo.lock`, and their
+  cargo-vet exemptions with them. `regex-syntax` stays, for `proptest` only.
 
 - The shipped sysctl actions (`xudo.sysctl.max-map-count`,
   `xudo.sysctl.inotify-watches`) granted `sysctl -q -w KEY VALUE`, which
