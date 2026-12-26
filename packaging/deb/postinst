@@ -12,7 +12,13 @@ abort-upgrade | abort-remove | abort-deconfigure) exit 0 ;;
 *) exit 0 ;;
 esac
 
-getent group xudo >/dev/null || groupadd --system xudo
+# The marker says the package made the group, so purge deletes only that one:
+# a xudo group that was there before install is the operator's.
+if ! getent group xudo >/dev/null; then
+    groupadd --system xudo
+    install -d -m 0700 -o root -g root /var/lib/xudo
+    install -m 0600 -o root -g root /dev/null /var/lib/xudo/created-group-xudo
+fi
 
 # The old positional confirmation rows cannot be read safely by the strict
 # parser. Discard upgrade-era runtime state so it can be recreated cleanly.

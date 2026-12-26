@@ -1,6 +1,6 @@
 [package]
 name = "xudod-bin"
-description = "The `xudod` executable: hands descriptor 0 and standard error to the xudod library and exits with its status. Installed as /usr/libexec/xudo/xudod."
+description = "The `xudod` executable: hands descriptor 0 and standard error to the xudod library and exits with its status; `xudod unit-record` is the record helper an enrolled unit runs as root. Installed as /usr/libexec/xudo/xudod."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,7 +11,8 @@ authors.workspace = true
 # Its own package for the same reason as `xudo-bin` and `ido-bin`: the library
 # is compiled, and therefore measured, exactly once. Excluded from coverage in
 # the justfile; `tests/broker.rs` runs the real binary as a process, with a
-# real socket on its standard input.
+# real socket on its standard input, and `tests/unit_record.rs` runs the
+# record helper and every other argv.
 [[bin]]
 name = "xudod"
 path = "src/main.rs"

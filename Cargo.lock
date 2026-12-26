@@ -777,13 +777,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "xudo-session-bin"
-version = "0.1.0-beta.3"
-dependencies = [
- "xudod",
-]
-
-[[package]]
 name = "xudo-sys"
 version = "0.1.0-beta.3"
 dependencies = [

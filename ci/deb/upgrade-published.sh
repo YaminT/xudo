@@ -265,7 +265,9 @@ dpkg -s xudo | grep -q '^Status: deinstall ok config-files' && good "remove: con
 apt-get purge -y -qq xudo >/var/tmp/purge.log 2>&1 || { cat /var/tmp/purge.log; need "apt purge"; }
 leftovers "after purge"
 [ ! -e "$rule" ] && [ ! -e /etc/xudo ] && [ ! -e /var/lib/xudo ] && good "purge: sudoers rule, /etc/xudo, /var/lib/xudo (audit log) gone" || bad "purge left sudoers/etc/var state"
-getent group xudo >/dev/null && bad "purge left the group" || good "purge: group gone"
+# The published beta.2 made the group with no marker, so purge cannot tell it
+# from an operator's and keeps it, saying so.
+getent group xudo >/dev/null && grep -Fq 'xudo: kept group xudo: the package did not create it' /var/tmp/purge.log && good "purge: group kept (beta.2 wrote no created-group marker), and said so" || bad "purge deleted the beta.2 group, or kept it without saying why"
 [ -z "$(find /etc/systemd/system -name '*xudo*' 2>/dev/null)" ] && good "purge: no units or links left" || bad "purge: units or links left"
 [ -e /etc/sudoers.d ] && [ -e /etc/sudoers ] && good "purge: distro sudoers intact" || bad "purge damaged sudoers"
 

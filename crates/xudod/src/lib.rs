@@ -78,6 +78,50 @@ pub use serve::{Platform, Served, UNUSABLE, serve};
 /// Where the broker is installed.
 pub const INSTALLED_PATH: &str = "/usr/libexec/xudo/xudod";
 
+/// What one start of `xudod` is asked to do, from its argv alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Command<'a> {
+    /// No argument: serve the connection on descriptor 0. This is how
+    /// `xudod@.service` starts it, so it is what every start did before the
+    /// subcommand existed.
+    Broker,
+    /// `unit-record record|void <label>`: the record helper an enrolled unit
+    /// runs as root. The slice starts at `unit-record`, which
+    /// [`unit_record::run`] skips as its program name.
+    UnitRecord(&'a [std::ffi::OsString]),
+    /// Anything else. Nothing is served and nothing is written.
+    Unknown,
+}
+
+/// The subcommand of [`Command::UnitRecord`].
+pub const UNIT_RECORD: &str = "unit-record";
+
+/// Reads `argv` (program name first). A first argument that is not exactly
+/// `unit-record`, bytes and all, is [`Command::Unknown`]: an argv that merely
+/// resembles a subcommand never falls back to serving descriptor 0.
+#[must_use]
+pub fn command(argv: &[std::ffi::OsString]) -> Command<'_> {
+    let [_, rest @ ..] = argv else {
+        return Command::Broker;
+    };
+    match rest {
+        [] => Command::Broker,
+        [sub, ..] if sub == UNIT_RECORD => Command::UnitRecord(rest),
+        _ => Command::Unknown,
+    }
+}
+
+/// What the entry point prints and exits with for [`Command::Unknown`].
+#[must_use]
+pub fn unknown_command() -> unit_record::Exit {
+    unit_record::Exit {
+        status: 2,
+        message: format!(
+            "xudod: usage: xudod (no argument, from systemd) | xudod {UNIT_RECORD} record <label> | xudod {UNIT_RECORD} void <label>"
+        ),
+    }
+}
+
 /// How long the broker waits on one read or one write of its connection.
 ///
 /// The front-end writes its whole request the moment it connects, so five
@@ -346,6 +390,68 @@ mod tests {
             None
         );
         assert_eq!(served!(audit)[0].denial.as_deref(), Some(EXPECTED.as_str()));
+    }
+
+    fn os(word: &str) -> std::ffi::OsString {
+        std::ffi::OsString::from(word)
+    }
+
+    #[test]
+    fn no_argument_serves_descriptor_zero_as_every_start_did_before() {
+        // `xudod@.service` runs `/usr/libexec/xudo/xudod` with no argument.
+        assert_eq!(command(&[]), Command::Broker);
+        assert_eq!(command(&[os(INSTALLED_PATH)]), Command::Broker);
+    }
+
+    #[test]
+    fn unit_record_hands_the_rest_of_argv_to_the_record_helper() {
+        let argv = [os("xudod"), os(UNIT_RECORD), os("record"), os("codex")];
+        assert_eq!(command(&argv), Command::UnitRecord(&argv[1..]));
+        let bare = [os("xudod"), os(UNIT_RECORD)];
+        assert_eq!(command(&bare), Command::UnitRecord(&bare[1..]));
+    }
+
+    #[test]
+    fn an_argument_that_only_resembles_the_subcommand_serves_nothing() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let near = [
+            "unit-record ",
+            " unit-record",
+            "Unit-Record",
+            "unit_record",
+            "--unit-record",
+            "record",
+            "void",
+            "",
+            "--",
+        ];
+        for word in near {
+            assert_eq!(
+                command(&[os("xudod"), os(word)]),
+                Command::Unknown,
+                "{word:?}"
+            );
+        }
+        let bytes = std::ffi::OsStr::from_bytes(b"unit-record\xff").to_owned();
+        assert_eq!(command(&[os("xudod"), bytes]), Command::Unknown);
+        // A later word never makes an unknown first one acceptable.
+        let late = [
+            os("xudod"),
+            os("x"),
+            os(UNIT_RECORD),
+            os("record"),
+            os("codex"),
+        ];
+        assert_eq!(command(&late), Command::Unknown);
+    }
+
+    #[test]
+    fn an_unknown_command_is_a_usage_error_that_names_both_forms() {
+        let exit = unknown_command();
+        assert_eq!(exit.status, 2);
+        assert!(exit.message.starts_with("xudod: usage: xudod (no argument"));
+        assert!(exit.message.contains("xudod unit-record record <label>"));
+        assert!(exit.message.contains("xudod unit-record void <label>"));
     }
 
     #[test]

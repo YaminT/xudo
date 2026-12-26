@@ -19,7 +19,7 @@ command -v python3 >/dev/null || { echo "FAIL: python3 is required" >&2; exit 1;
 export CARGO_TARGET_DIR="$root/target/size"
 export CARGO_PROFILE_RELEASE_STRIP=none
 cargo build --locked --release --target "$triple" \
-    -p xudo-bin -p xudod-bin -p xudo-gate-bin -p xudo-session-bin -p ido-bin
-for binary in xudo xudod xudo-gate xudo-session ido; do
+    -p xudo-bin -p xudod-bin -p xudo-gate-bin -p ido-bin
+for binary in xudo xudod xudo-gate ido; do
     python3 -I "$here/bloat.py" "$CARGO_TARGET_DIR/$triple/release/$binary"
 done

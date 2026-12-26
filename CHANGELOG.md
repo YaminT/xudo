@@ -84,8 +84,77 @@ All notable changes to xudo are documented here. This project follows
   without one keeps its generation. `k=1=2` is refused
   (`a_prefix_range_refuses_a_second_equals`).
 
+### Changed
+
+- The record helper is now `xudod unit-record record|void <label>`, and
+  `/usr/libexec/xudo/xudo-session` is gone: one privileged binary fewer, and
+  a smaller package (amd64 1,892,564 to 1,811,680 bytes, arm64 1,665,072 to
+  1,591,620; the size ratchet is lowered to match). `xudo-agent@.service` runs
+  `+/usr/libexec/xudo/xudod unit-record record %i` and `... void %i`; every
+  refusal stays (uid 0, parent pid 1, pid 1's namespaces, the unit's own
+  cgroup, the registry, the environment file, the account). `xudod` with no
+  argument, as `xudod@.service` starts it, serves descriptor 0 as before;
+  any other first argument is a usage error (exit 2) that never reads or
+  answers descriptor 0
+  (`a_connection_on_descriptor_zero_is_never_served_when_there_is_an_argument`,
+  `an_argument_that_only_resembles_the_subcommand_serves_nothing`,
+  `a_user_running_unit_record_is_refused_and_nothing_is_written`). A running
+  agent unit picks up the new `ExecStopPost=` at the package's
+  `daemon-reload`.
+
+- `apt remove` no longer fails when `xudo install --uninstall` stops at a
+  rule file that is no longer xudo's text. The prerm says the uninstall
+  failed, the postrm names each sudo or doas rule still in place in a
+  warning, and the removal finishes; before, it exited 1 and asked for the
+  file to be deleted by hand. The file is never deleted: it is not xudo's
+  (`remove_runs_uninstall_and_never_fails_dpkg`). When `/usr/bin/xudo` is
+  missing or not executable the prerm says the uninstall did not run, and the
+  warning says the rule is still in place "edited, or the uninstall did not
+  run or failed", not that it was edited
+  (`remove_without_the_binary_says_the_uninstall_did_not_run`).
+- `apt purge` removes only what xudo wrote and nobody edited: the ptrace-scope
+  drop-in, byte for byte, and only once no rule of xudo's is left
+  (`purge_removes_the_ptrace_drop_in_it_wrote`,
+  `purge_keeps_an_operator_edited_drop_in`); each enrolled unit drop-in,
+  registry entry and untouched credentials stub, rebuilt from its fields in
+  enrol's format and compared; and each pack `xudo rules add` installed,
+  which goes by its marker line alone, as with `xudo rules remove`: a pack
+  body cannot be rebuilt, so a line an operator added below the header does
+  not keep it. Every other file under `/etc/xudo`, such as an operator's
+  `config.toml` or own rule file, is now kept and named; before, purge
+  deleted all of `/etc/xudo` but the credentials files. A `.candidate` file an
+  interrupted enrol or `rules add` left is named and kept
+  (`purge_names_an_interrupted_enrols_candidate`), and a link in place of a
+  drop-in directory, `/etc/xudo` or a directory in it is never followed
+  (`purge_follows_no_linked_drop_in_dir`). No account is deleted, because
+  `xudo agent enrol` never creates one
+  (`purge_never_deletes_a_preexisting_account`).
+- `apt purge` deletes the `xudo` group only when the package created it:
+  postinst now leaves `/var/lib/xudo/created-group-xudo` when it runs
+  `groupadd`, and purge reads it before deleting `/var/lib/xudo`. A `xudo`
+  group that was there before install is kept and named; before, purge
+  deleted it with its members (`purge_keeps_a_group_it_did_not_create`,
+  `purge_deletes_the_group_it_created`). When `groupdel` refuses, because the
+  group is an account's primary group, purge says so and finishes; before, it
+  failed dpkg (`purge_finishes_when_the_group_is_an_accounts_primary_group`).
+  The deb lane compares the file list before the first install with the one
+  after the last purge, both ways (`remove_then_purge_leaves_no_xudo_path`,
+  `purge_deletes_nothing_that_was_there_before`), and
+  `crates/xudo-backend/tests/purge_script.rs` runs the postrm's recognisers on
+  the bytes `xudo install` and `xudo agent enrol` write.
+
 ### Upgrading
 
+- A `xudo` group made by an earlier package (beta.3 and before wrote no
+  marker) is kept by `apt purge`, which says so: purge cannot tell it from an
+  operator's group. Delete it with `sudo groupdel xudo` once nothing uses it.
+  `upgrade-from-published` asserts this for a host upgraded from beta.2.
+- A unit that stops during the upgrade, before the package's
+  `daemon-reload`, runs the old `ExecStopPost=` path, which the upgrade
+  removed, so its record stays in `/run/xudo/sessions` until the unit starts
+  again or the machine reboots. The record is bound to the unit's cgroup id,
+  the boot id and its process's start time, so nothing else can use it (from
+  the code; no lane tests this window).
 - `40-tunables.toml` changed (a conffile: the sysctl rules now match
   `KEY=VALUE`). An unedited copy is replaced; an edited one is yours to merge,
   and a rule of your own that lists `sysctl -w KEY VALUE` as two operands still

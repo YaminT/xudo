@@ -476,7 +476,7 @@ pub fn list_agents(host: &dyn EnrolOps) -> Result<Vec<AgentRow>, AgentError> {
 
 /// Stops an enrolled agent and takes its files away.
 ///
-/// The record is not voided here: `xudo-session void` insists that pid 1 started
+/// The record is not voided here: `xudod unit-record void` insists that pid 1 started
 /// it, and the unit's `ExecStopPost` is what does. The environment file stays,
 /// because an operator wrote credentials in it.
 ///
