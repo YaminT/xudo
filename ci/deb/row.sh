@@ -46,6 +46,8 @@ snapshot() {
 }
 snapshot >/tmp/fs-before
 dpkg-query -W -f='${Package}\n' | LC_ALL=C sort >/tmp/pkgs-before
+# Each package's file list, so the files of one the row removes are told apart.
+mkdir /tmp/dpkg-lists-before && cp /var/lib/dpkg/info/*.list /tmp/dpkg-lists-before/
 
 # Install: pulls sudo, writes the rule, creates an empty group.
 deb_install ./old.deb
@@ -495,4 +497,11 @@ LC_ALL=C comm -13 /tmp/fs-before /tmp/fs-after | LC_ALL=C comm -23 - /tmp/pkg-fi
 grep -Ei 'xudo|^/etc/sudoers\.d/|^/etc/doas|^/etc/sysctl\.d/' /tmp/fs-new >/tmp/fs-xudo || true
 [ ! -s /tmp/fs-xudo ] || { cat /tmp/fs-xudo >&2; fail "remove_then_purge_leaves_no_xudo_path: purge left the paths above"; }
 echo "new paths that are not xudo's: $(wc -l </tmp/fs-new)"
+# purge_deletes_nothing_that_was_there_before: every path from before the first
+# install is still there, unless a package the row removed shipped it.
+LC_ALL=C comm -23 /tmp/pkgs-before /tmp/pkgs-after | while read -r p; do
+    cat /tmp/dpkg-lists-before/"$p".list /tmp/dpkg-lists-before/"$p":*.list 2>/dev/null || true
+done | LC_ALL=C sort -u >/tmp/pkg-files-removed
+LC_ALL=C comm -23 /tmp/fs-before /tmp/fs-after | LC_ALL=C comm -23 - /tmp/pkg-files-removed >/tmp/fs-gone
+[ ! -s /tmp/fs-gone ] || { cat /tmp/fs-gone >&2; fail "purge_deletes_nothing_that_was_there_before: the paths above are gone"; }
 echo "row ok"

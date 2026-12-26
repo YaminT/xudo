@@ -117,13 +117,29 @@ All notable changes to xudo are documented here. This project follows
   (`purge_removes_the_ptrace_drop_in_it_wrote`,
   `purge_keeps_an_operator_edited_drop_in`); each enrolled unit drop-in,
   registry entry and untouched credentials stub, rebuilt from its fields in
-  enrol's format and compared; and each pack `xudo rules add` installed. Every
-  other file under `/etc/xudo`, such as an operator's `config.toml` or own
-  rule file, is now kept and named; before, purge deleted all of `/etc/xudo`
-  but the credentials files. No account is deleted, because `xudo agent
-  enrol` never creates one (`purge_never_deletes_a_preexisting_account`). The
-  deb lane compares the file list before the first install with the one
-  after the last purge (`remove_then_purge_leaves_no_xudo_path`), and
+  enrol's format and compared; and each pack `xudo rules add` installed,
+  which goes by its marker line alone, as with `xudo rules remove`: a pack
+  body cannot be rebuilt, so a line an operator added below the header does
+  not keep it. Every other file under `/etc/xudo`, such as an operator's
+  `config.toml` or own rule file, is now kept and named; before, purge
+  deleted all of `/etc/xudo` but the credentials files. A `.candidate` file an
+  interrupted enrol or `rules add` left is named and kept
+  (`purge_names_an_interrupted_enrols_candidate`), and a link in place of a
+  drop-in directory, `/etc/xudo` or a directory in it is never followed
+  (`purge_follows_no_linked_drop_in_dir`). No account is deleted, because
+  `xudo agent enrol` never creates one
+  (`purge_never_deletes_a_preexisting_account`).
+- `apt purge` deletes the `xudo` group only when the package created it:
+  postinst now leaves `/var/lib/xudo/created-group-xudo` when it runs
+  `groupadd`, and purge reads it before deleting `/var/lib/xudo`. A `xudo`
+  group that was there before install is kept and named; before, purge
+  deleted it with its members (`purge_keeps_a_group_it_did_not_create`,
+  `purge_deletes_the_group_it_created`). When `groupdel` refuses, because the
+  group is an account's primary group, purge says so and finishes; before, it
+  failed dpkg (`purge_finishes_when_the_group_is_an_accounts_primary_group`).
+  The deb lane compares the file list before the first install with the one
+  after the last purge, both ways (`remove_then_purge_leaves_no_xudo_path`,
+  `purge_deletes_nothing_that_was_there_before`), and
   `crates/xudo-backend/tests/purge_script.rs` runs the postrm's recognisers on
   the bytes `xudo install` and `xudo agent enrol` write.
 
