@@ -140,6 +140,8 @@ meta $rule "440 root:root"
 ! grep -qs xudo-gate-nopass "$rule" || fail "the sudoers rule names the passwordless gate"
 getent group xudo >/dev/null || fail "no xudo group"
 [ -z "$(getent group xudo | cut -d: -f4)" ] || fail "xudo group is not empty"
+# The package made the group, and says so where purge reads it.
+meta /var/lib/xudo/created-group-xudo "600 root:root"
 meta /var/lib/xudo "700 root:root"
 grep -Eq '^f[[:space:]]+/var/lib/xudo/audit.jsonl[[:space:]]+0600[[:space:]]+root[[:space:]]+root([[:space:]]|$)' /usr/lib/tmpfiles.d/xudo.conf || fail "tmpfiles audit-log rule missing"
 grep -Eq '^d[[:space:]]+/run/xudo/confirm[[:space:]]+0700[[:space:]]+root[[:space:]]+root([[:space:]]|$)' /usr/lib/tmpfiles.d/xudo.conf || fail "tmpfiles confirm rule missing"
@@ -278,6 +280,14 @@ printf '# An operator wrote this one.\n' >/etc/systemd/system/xudo-agent@z.servi
 mkdir -p /etc/systemd/system/xudo-agent@w.service.d
 printf '# Managed by xudo.\n[Service]\nUser=wagent\nExecStart="/usr/bin/true"\nNice=5\n' >/etc/systemd/system/xudo-agent@w.service.d/10-xudo.conf
 ln -sf /usr/lib/systemd/system/xudo-agent@.service "$link"
+# purge_follows_no_linked_drop_in_dir: the drop-in directory is a link to a
+# tree outside xudo's that holds enrol's exact text. Purge keeps both, names the link.
+mkdir -p /srv/xudo-victim
+printf '# Managed by xudo.\n[Service]\nUser=xagent\nExecStart="/usr/bin/true"\n' >/srv/xudo-victim/10-xudo.conf
+ln -s /srv/xudo-victim /etc/systemd/system/xudo-agent@zz.service.d
+# purge_names_an_interrupted_enrols_candidate: named, never deleted.
+mkdir -p /etc/systemd/system/xudo-agent@c.service.d
+printf '# Managed by xudo.\n[Service]\nUser=cagent\nExecStart="/usr/bin/true"\n' >/etc/systemd/system/xudo-agent@c.service.d/10-xudo.conf.candidate
 printf '# Managed by xudo.\n# xudo-joined-groups: xudo\nlabel = "x"\nway = "service"\naccount = "xagent"\nreviewers = ["xreviewer"]\nmax-sessions = 1\n' >/etc/xudo/harnesses.d/x.toml
 printf '# Managed by xudo.\nTOKEN=secret\n' >/etc/xudo/agents/x.env
 # enrol's untouched stub, and an operator's own settings file.
@@ -324,14 +334,22 @@ grep -Fq 'were edited: /etc/systemd/system/xudo-agent@w.service.d/10-xudo.conf' 
 rm -rf /etc/systemd/system/xudo-agent@[wyz].service.d
 grep -q 'TOKEN=secret' /etc/xudo/agents/x.env || fail "purge removed a credentials file"
 grep -Fq 'kept the harness credentials files: /etc/xudo/agents/x.env' /tmp/apt.log || fail "purge did not name the kept credentials"
-grep -Fq 'were edited: /etc/systemd/system/xudo-agent@w.service.d/10-xudo.conf /etc/systemd/system/xudo-agent@z.service.d/10-xudo.conf /etc/xudo/config.toml' /tmp/apt.log || fail "purge did not name the operator's files"
+grep -Fq 'were edited: /etc/systemd/system/xudo-agent@w.service.d/10-xudo.conf /etc/systemd/system/xudo-agent@z.service.d/10-xudo.conf /etc/systemd/system/xudo-agent@zz.service.d /etc/xudo/config.toml' /tmp/apt.log || fail "purge did not name the operator's files"
+[ -L /etc/systemd/system/xudo-agent@zz.service.d ] || fail "purge removed a linked drop-in directory"
+[ -f /srv/xudo-victim/10-xudo.conf ] || fail "purge deleted a drop-in through a linked directory"
+rm -f /etc/systemd/system/xudo-agent@zz.service.d
+rm -r /srv/xudo-victim
+[ -f /etc/systemd/system/xudo-agent@c.service.d/10-xudo.conf.candidate ] || fail "purge deleted an enrol candidate"
+grep -Fq 'kept the .candidate files an interrupted enrol or rules add left: /etc/systemd/system/xudo-agent@c.service.d/10-xudo.conf.candidate.' /tmp/apt.log || fail "purge did not name the enrol candidate"
+rm -r /etc/systemd/system/xudo-agent@c.service.d
 [ "$(cat /etc/xudo/config.toml)" = '# mine' ] || fail "purge removed the operator's config.toml"
 [ "$(ls -A /etc/xudo | tr '\n' ' ')" = 'agents config.toml ' ] || fail "purge left more than the credentials and the operator's file in /etc/xudo: $(ls -AR /etc/xudo)"
 [ "$(ls -A /etc/xudo/agents)" = x.env ] || fail "purge kept enrol's untouched stub"
 rm -rf /etc/xudo
 gone /etc/xudo
 gone /var/lib/xudo
-! getent group xudo >/dev/null || fail "purge left the group"
+# purge_deletes_the_group_it_created
+! getent group xudo >/dev/null || fail "purge left the group the package created"
 # purge_never_deletes_a_preexisting_account
 getent passwd xagent >/dev/null || fail "purge deleted the agent's account"
 userdel xagent

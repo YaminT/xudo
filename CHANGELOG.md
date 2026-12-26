@@ -129,6 +129,16 @@ All notable changes to xudo are documented here. This project follows
 
 ### Upgrading
 
+- A `xudo` group made by an earlier package (beta.3 and before wrote no
+  marker) is kept by `apt purge`, which says so: purge cannot tell it from an
+  operator's group. Delete it with `sudo groupdel xudo` once nothing uses it.
+  `upgrade-from-published` asserts this for a host upgraded from beta.2.
+- A unit that stops during the upgrade, before the package's
+  `daemon-reload`, runs the old `ExecStopPost=` path, which the upgrade
+  removed, so its record stays in `/run/xudo/sessions` until the unit starts
+  again or the machine reboots. The record is bound to the unit's cgroup id,
+  the boot id and its process's start time, so nothing else can use it (from
+  the code; no lane tests this window).
 - `40-tunables.toml` changed (a conffile: the sysctl rules now match
   `KEY=VALUE`). An unedited copy is replaced; an edited one is yours to merge,
   and a rule of your own that lists `sysctl -w KEY VALUE` as two operands still

@@ -1,14 +1,18 @@
 #!/bin/sh
 # prerm ran `xudo install --uninstall`, which removes what xudo wrote byte for
-# byte and leaves an edited file. Such a file is not xudo's to delete: it is
-# named here, loudly, and the removal goes on (/usr/bin/xudo is gone already).
+# byte and leaves an edited file. A rule still in place (edited, or the
+# uninstall did not run or failed) is named here, loudly, and the removal goes
+# on (/usr/bin/xudo is gone already).
 #
 # Purge removes what xudo wrote and nobody edited: a file it writes whole is
 # compared byte for byte, and a file with fields (a registry entry, a unit
 # drop-in) is rebuilt from its fields in xudo's format and compared, so a line
-# added, removed or changed outside a field's value is an edit. Anything else
-# stays and is named. xudo never creates an account (`xudo agent enrol` needs
-# one that exists), so purge deletes none.
+# added, removed or changed outside a field's value is an edit. A rule pack
+# goes by its marker line alone, as with `xudo rules remove`: a pack body
+# cannot be rebuilt, so an operator line added below the header does not keep
+# it. Anything else stays and is named. xudo never creates an account (`xudo
+# agent enrol` needs one that exists), so purge deletes none, and the xudo
+# group goes only when the package made it.
 set -eu
 
 # purge-helpers-begin (crates/xudo-backend/tests/purge_script.rs runs these)
@@ -103,10 +107,13 @@ if [ "$1" = purge ]; then
         if regular "$c" && [ "$(head -n 1 "$c" | cut -c1-18)" = "$MARKER" ]; then rm -f "$c"; fi
     done
     # Enrolled agents: the drop-in, and its directory once empty. An
-    # operator's drop-in beside it stays. A dangling enablement link goes.
+    # operator's drop-in beside it stays. A directory that is a link is not
+    # followed. A dangling enablement link goes.
     for conf in /etc/systemd/system/xudo-agent@*.service.d/10-xudo.conf; do
         { [ -e "$conf" ] || [ -L "$conf" ]; } || continue
-        if is_enrol_drop_in "$conf"; then
+        if [ -L "${conf%/*}" ]; then
+            kept="$kept ${conf%/*}"
+        elif is_enrol_drop_in "$conf"; then
             rm -f "$conf"
             rmdir "${conf%/*}" 2>/dev/null || true
         else
@@ -116,19 +123,34 @@ if [ "$1" = purge ]; then
     for link in /etc/systemd/system/*.wants/xudo-agent@*.service; do
         if [ -L "$link" ] && [ ! -e "$link" ]; then rm -f "$link"; fi
     done
+    # An interrupted enrol's candidate is named, never read or deleted.
+    candidates=
+    for c in /etc/systemd/system/xudo-agent@*.service.d/10-xudo.conf.candidate; do
+        if [ -e "$c" ] || [ -L "$c" ]; then candidates="$candidates $c"; fi
+    done
     # /etc/xudo: dpkg has removed the conffiles. What enrol and `rules add`
-    # wrote goes, if unedited; every other file is the operator's.
-    for f in /etc/xudo/harnesses.d/*.toml; do
-        name=${f##*/}
-        if is_enrol_registry "$f" "${name%.toml}"; then rm -f "$f"; fi
-    done
-    for f in /etc/xudo/agents/*.env; do
-        name=${f##*/}
-        if is_enrol_env_stub "$f" "${name%.env}"; then rm -f "$f"; fi
-    done
-    for f in /etc/xudo/rules.d/pack-*.toml; do
-        if is_pack "$f"; then rm -f "$f"; fi
-    done
+    # wrote goes, if unedited; every other file is the operator's. Nothing is
+    # removed through a link in place of /etc/xudo or a directory in it; the
+    # listing below names the link.
+    if [ ! -L /etc/xudo ]; then
+        if [ ! -L /etc/xudo/harnesses.d ]; then
+            for f in /etc/xudo/harnesses.d/*.toml; do
+                name=${f##*/}
+                if is_enrol_registry "$f" "${name%.toml}"; then rm -f "$f"; fi
+            done
+        fi
+        if [ ! -L /etc/xudo/agents ]; then
+            for f in /etc/xudo/agents/*.env; do
+                name=${f##*/}
+                if is_enrol_env_stub "$f" "${name%.env}"; then rm -f "$f"; fi
+            done
+        fi
+        if [ ! -L /etc/xudo/rules.d ]; then
+            for f in /etc/xudo/rules.d/pack-*.toml; do
+                if is_pack "$f"; then rm -f "$f"; fi
+            done
+        fi
+    fi
     if [ -d /etc/xudo ] && [ ! -L /etc/xudo ]; then
         find /etc/xudo -depth -type d -empty -delete 2>/dev/null || true
     fi
@@ -137,16 +159,33 @@ if [ "$1" = purge ]; then
         if [ -n "$creds" ]; then
             printf '%s\n' "xudo: kept the harness credentials files: ${creds% }" >&2
         fi
-        other=$(find /etc/xudo ! -type d ! -path '/etc/xudo/agents/*.env' | sort | tr '\n' ' ')
+        other=$(find /etc/xudo ! -type d ! -path '/etc/xudo/agents/*.env' ! -name '*.candidate' | sort | tr '\n' ' ')
         kept="$kept${other:+ ${other% }}"
+        cands=$(find /etc/xudo ! -type d -name '*.candidate' | sort | tr '\n' ' ')
+        candidates="$candidates${cands:+ ${cands% }}"
     fi
     if [ -n "$kept" ]; then
         printf '%s\n' "xudo: kept files that are not xudo's or were edited:$kept" >&2
     fi
+    if [ -n "$candidates" ]; then
+        printf '%s\n' "xudo: kept the .candidate files an interrupted enrol or rules add left:$candidates. Delete them by hand." >&2
+    fi
+    # The xudo group goes only if postinst's marker says the package made it,
+    # so it is read before /var/lib/xudo goes. A group with no marker (there
+    # before install, or made by a release that wrote none) stays, and so do
+    # xudo-agent, which enrol makes, and every account: a deleted group's gid
+    # can be reused.
+    made_group=0
+    if [ ! -L /var/lib/xudo ] && regular /var/lib/xudo/created-group-xudo; then made_group=1; fi
     # The audit log goes with a purge, as before; a remove keeps it.
     rm -rf /var/lib/xudo /run/xudo
-    # Only the group the package made. xudo-agent, which enrol makes, and
-    # every account stay: a deleted group's gid can be reused.
-    ! getent group xudo >/dev/null || groupdel xudo
+    if getent group xudo >/dev/null; then
+        if [ "$made_group" -eq 1 ]; then
+            groupdel xudo || printf '%s\n' 'xudo: kept group xudo: groupdel failed (an account may have it as its primary group); delete it by hand once nothing uses it.' >&2
+        else
+            # shellcheck disable=SC2016 # the backquotes are text
+            printf '%s\n' 'xudo: kept group xudo: the package did not create it (it was there before install, or an older xudo made it without a marker); `groupdel xudo` deletes it if it is not yours.' >&2
+        fi
+    fi
     if [ -d /run/systemd/system ]; then systemctl --system daemon-reload >/dev/null || true; fi
 fi
