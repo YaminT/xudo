@@ -971,7 +971,13 @@ fn xudo_docs_never_pipe_an_installer_into_a_shell() {
         let text = fs::read_to_string(root.join(page)).unwrap();
         let lines: Vec<_> = text.lines().collect();
         for (index, line) in lines.iter().enumerate() {
-            let pipes_to_shell = line.contains("| sh") || line.contains("| bash");
+            let pipes_to_shell = line.split('|').skip(1).any(|command| {
+                let command = command.trim_start();
+                command == "sh"
+                    || command.starts_with("sh ")
+                    || command == "bash"
+                    || command.starts_with("bash ")
+            });
             if pipes_to_shell {
                 let from = index.saturating_sub(2);
                 let to = index.saturating_add(3).min(lines.len());

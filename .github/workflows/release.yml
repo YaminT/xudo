@@ -112,9 +112,11 @@ jobs:
         run: |
           cp packaging/install/xudo-install.sh .
           sha256sum -- *.deb *.cdx.json xudo-install.sh > SHA256SUMS
-          for file in *.deb *.cdx.json xudo-install.sh SHA256SUMS; do
+          for file in *.deb *.cdx.json SHA256SUMS; do
             cosign sign-blob --yes --bundle "$file.cosign.bundle" "$file"
           done
+          # Nine assets: two .debs, one SBOM, the installer, SHA256SUMS and
+          # four bundles. The signed SHA256SUMS covers the installer itself.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: xudo-release-artifacts

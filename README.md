@@ -12,11 +12,12 @@ path. A human-required request waits in `ido`; a denied command never runs.
 
 Use the [verified install script](packaging/install/xudo-install.sh) from the
 [GitHub Release](https://github.com/YaminT/xudo/releases). Download the script
-and its bundle as files, verify the script, then run it with an explicit tag:
+and the signed checksum files, verify the script, then run it with an explicit
+tag:
 
 ```sh
-curl -fLO https://github.com/YaminT/xudo/releases/download/<tag>/xudo-install.sh https://github.com/YaminT/xudo/releases/download/<tag>/xudo-install.sh.cosign.bundle
-cosign verify-blob --bundle xudo-install.sh.cosign.bundle --certificate-identity https://github.com/YaminT/xudo/.github/workflows/release.yml@refs/tags/<tag> --certificate-oidc-issuer https://token.actions.githubusercontent.com xudo-install.sh
+curl -fLO https://github.com/YaminT/xudo/releases/download/<tag>/xudo-install.sh https://github.com/YaminT/xudo/releases/download/<tag>/SHA256SUMS https://github.com/YaminT/xudo/releases/download/<tag>/SHA256SUMS.cosign.bundle
+cosign verify-blob --bundle SHA256SUMS.cosign.bundle --certificate-identity https://github.com/YaminT/xudo/.github/workflows/release.yml@refs/tags/<tag> --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS && grep -F '  xudo-install.sh' SHA256SUMS | sha256sum --check
 bash ./xudo-install.sh --tag <tag>
 ```
 
