@@ -102,6 +102,27 @@ All notable changes to xudo are documented here. This project follows
   agent unit picks up the new `ExecStopPost=` at the package's
   `daemon-reload`.
 
+- `apt remove` no longer fails when `xudo install --uninstall` stops at a
+  rule file that is no longer xudo's text. The prerm says the uninstall
+  stopped, the postrm names each sudo or doas rule still in place in a
+  warning, and the removal finishes; before, it exited 1 and asked for the
+  file to be deleted by hand. The file is never deleted: it is not xudo's
+  (`remove_runs_uninstall_and_never_fails_dpkg`).
+- `apt purge` removes only what xudo wrote and nobody edited: the ptrace-scope
+  drop-in, byte for byte, and only once no rule of xudo's is left
+  (`purge_removes_the_ptrace_drop_in_it_wrote`,
+  `purge_keeps_an_operator_edited_drop_in`); each enrolled unit drop-in,
+  registry entry and untouched credentials stub, rebuilt from its fields in
+  enrol's format and compared; and each pack `xudo rules add` installed. Every
+  other file under `/etc/xudo`, such as an operator's `config.toml` or own
+  rule file, is now kept and named; before, purge deleted all of `/etc/xudo`
+  but the credentials files. No account is deleted, because `xudo agent
+  enrol` never creates one (`purge_never_deletes_a_preexisting_account`). The
+  deb lane compares the file list before the first install with the one
+  after the last purge (`remove_then_purge_leaves_no_xudo_path`), and
+  `crates/xudo-backend/tests/purge_script.rs` runs the postrm's recognisers on
+  the bytes `xudo install` and `xudo agent enrol` write.
+
 ### Upgrading
 
 - `40-tunables.toml` changed (a conffile: the sysctl rules now match

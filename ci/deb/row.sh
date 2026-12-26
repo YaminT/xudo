@@ -35,6 +35,17 @@ deb_install() {
 
 apt-get update -qq >/dev/null
 cp /debs/old.deb /debs/new.deb /debs/real.deb /tmp/ && cd /tmp
+# remove_then_purge_leaves_no_xudo_path: the file list before any xudo, and the
+# packages, so what a package the row installs ships is told apart at the end.
+# Pruned: kernel and device trees, scratch, logs, apt and dpkg state, the
+# lane's own mounts.
+snapshot() {
+    find / -xdev \( -path /proc -o -path /sys -o -path /dev -o -path /tmp -o -path /var/tmp \
+        -o -path /var/log -o -path /var/lib/dpkg -o -path /var/lib/apt -o -path /var/cache \
+        -o -path /harness -o -path /debs \) -prune -o -print | LC_ALL=C sort
+}
+snapshot >/tmp/fs-before
+dpkg-query -W -f='${Package}\n' | LC_ALL=C sort >/tmp/pkgs-before
 
 # Install: pulls sudo, writes the rule, creates an empty group.
 deb_install ./old.deb
@@ -254,18 +265,38 @@ fi
 dropin=/etc/systemd/system/xudo-agent@x.service.d
 link=/etc/systemd/system/multi-user.target.wants/xudo-agent@x.service
 mkdir -p "$dropin" /etc/systemd/system/multi-user.target.wants /etc/xudo/harnesses.d /etc/xudo/agents
-printf '# Managed by xudo.\n[Service]\nUser=x\n' >"$dropin/10-xudo.conf"
+# The account existed before enrol (enrol never creates one) and joined xudo.
+useradd --no-create-home xagent
+usermod -aG xudo xagent
+printf '# Managed by xudo.\n[Service]\nUser=xagent\nExecStart="/usr/bin/true"\n' >"$dropin/10-xudo.conf"
 mkdir -p /etc/systemd/system/xudo-agent@y.service.d
-printf '# Managed by xudo.\n' >/etc/systemd/system/xudo-agent@y.service.d/10-xudo.conf
+printf '# Managed by xudo.\n[Service]\nUser=yagent\nExecStart="/usr/bin/true" "-y"\n' >/etc/systemd/system/xudo-agent@y.service.d/10-xudo.conf
 printf '[Service]\nNice=5\n' >/etc/systemd/system/xudo-agent@y.service.d/20-mine.conf
 mkdir -p /etc/systemd/system/xudo-agent@z.service.d
 printf '# An operator wrote this one.\n' >/etc/systemd/system/xudo-agent@z.service.d/10-xudo.conf
+# Marked, but an operator added a line: an edit, so purge keeps it.
+mkdir -p /etc/systemd/system/xudo-agent@w.service.d
+printf '# Managed by xudo.\n[Service]\nUser=wagent\nExecStart="/usr/bin/true"\nNice=5\n' >/etc/systemd/system/xudo-agent@w.service.d/10-xudo.conf
 ln -sf /usr/lib/systemd/system/xudo-agent@.service "$link"
-printf '# Managed by xudo.\nlabel = "x"\nway = "service"\naccount = "xagent"\nreviewers = ["xreviewer"]\nmax-sessions = 1\n' >/etc/xudo/harnesses.d/x.toml
+printf '# Managed by xudo.\n# xudo-joined-groups: xudo\nlabel = "x"\nway = "service"\naccount = "xagent"\nreviewers = ["xreviewer"]\nmax-sessions = 1\n' >/etc/xudo/harnesses.d/x.toml
 printf '# Managed by xudo.\nTOKEN=secret\n' >/etc/xudo/agents/x.env
+# enrol's untouched stub, and an operator's own settings file.
+printf "# Managed by xudo.\n# Credentials for xudo-agent@y.service: KEY=value, one per line. Root's alone (0600).\n" >/etc/xudo/agents/y.env
+printf '# mine\n' >/etc/xudo/config.toml
+# The ptrace drop-in, as xudo writes it, which prerm's uninstall removes
+# (the exact text comes from the package's own postrm, which
+# crates/xudo-backend/tests/purge_script.rs pins to the binary's).
+ptrace=/etc/sysctl.d/05-xudo-ptrace-scope.conf
+ptrace_text() { sed -n "/<<'XUDO_PTRACE'\$/,/^XUDO_PTRACE\$/p" /var/lib/dpkg/info/xudo.postrm | sed '1d;$d'; }
+ptrace_text >/tmp/ptrace.conf
+grep -Fqx 'kernel.yama.ptrace_scope = 1' /tmp/ptrace.conf || fail "no ptrace drop-in text in postrm"
+mkdir -p /etc/sysctl.d
+cp /tmp/ptrace.conf "$ptrace"
 
 # Remove leaves config-files. Purge from that state, and leave the distro's sudoers.d files.
 apt remove xudo
+gone "$ptrace"
+grep -Fq "removed $ptrace" /tmp/apt.log || fail "remove did not run the uninstall that removes the ptrace drop-in"
 [ ! -e "$link" ] && [ ! -L "$link" ] || fail "remove left xudo-agent@x enabled"
 [ -f "$dropin/10-xudo.conf" ] && [ -f /etc/xudo/harnesses.d/x.toml ] || fail "remove deleted what purge owns"
 grep -Fq 'xudo: enrolled harnesses kept: x.' /tmp/apt.log || fail "remove did not name the enrolled harness"
@@ -277,20 +308,33 @@ getent group xudo >/dev/null || fail "remove deleted the group"
 dpkg -s xudo | grep -q '^Status: deinstall ok config-files' || fail "remove did not leave config-files"
 [ ! -e "$socket" ] && [ ! -L "$socket" ] || fail "remove left the socket enabled"
 [ ! -e "$timer" ] && [ ! -L "$timer" ] || fail "remove left the timer enabled"
+# A drop-in an interrupted uninstall left behind, still exactly xudo's.
+cp /tmp/ptrace.conf "$ptrace"
 apt purge xudo
+# purge_removes_the_ptrace_drop_in_it_wrote
+gone "$ptrace"
 gone $rule
 gone "$dropin"
 [ -f /etc/systemd/system/xudo-agent@y.service.d/20-mine.conf ] || fail "purge removed an operator's drop-in"
 gone /etc/systemd/system/xudo-agent@y.service.d/10-xudo.conf
 [ -f /etc/systemd/system/xudo-agent@z.service.d/10-xudo.conf ] || fail "purge removed an unmarked drop-in"
-rm -rf /etc/systemd/system/xudo-agent@y.service.d /etc/systemd/system/xudo-agent@z.service.d
+# purge_keeps_an_operator_edited_drop_in (the unit's)
+grep -q '^Nice=5$' /etc/systemd/system/xudo-agent@w.service.d/10-xudo.conf || fail "purge removed an edited drop-in of xudo's"
+grep -Fq 'were edited: /etc/systemd/system/xudo-agent@w.service.d/10-xudo.conf' /tmp/apt.log || fail "purge did not name the edited drop-in"
+rm -rf /etc/systemd/system/xudo-agent@[wyz].service.d
 grep -q 'TOKEN=secret' /etc/xudo/agents/x.env || fail "purge removed a credentials file"
 grep -Fq 'kept the harness credentials files: /etc/xudo/agents/x.env' /tmp/apt.log || fail "purge did not name the kept credentials"
-[ "$(ls -A /etc/xudo)" = agents ] || fail "purge left more than the credentials in /etc/xudo"
+grep -Fq 'were edited: /etc/systemd/system/xudo-agent@w.service.d/10-xudo.conf /etc/systemd/system/xudo-agent@z.service.d/10-xudo.conf /etc/xudo/config.toml' /tmp/apt.log || fail "purge did not name the operator's files"
+[ "$(cat /etc/xudo/config.toml)" = '# mine' ] || fail "purge removed the operator's config.toml"
+[ "$(ls -A /etc/xudo | tr '\n' ' ')" = 'agents config.toml ' ] || fail "purge left more than the credentials and the operator's file in /etc/xudo: $(ls -AR /etc/xudo)"
+[ "$(ls -A /etc/xudo/agents)" = x.env ] || fail "purge kept enrol's untouched stub"
 rm -rf /etc/xudo
 gone /etc/xudo
 gone /var/lib/xudo
 ! getent group xudo >/dev/null || fail "purge left the group"
+# purge_never_deletes_a_preexisting_account
+getent passwd xagent >/dev/null || fail "purge deleted the agent's account"
+userdel xagent
 for f in $shipped; do [ -e "$f" ] || fail "purge removed $f"; done
 
 # An operator who never edited the services file: dpkg replaces it with the
@@ -307,7 +351,14 @@ set -e
 if grep -Eq 'dpkg: error|^E:' /tmp/apt.log; then cat /tmp/apt.log >&2; fail "replacing the unedited file failed"; fi
 doctor_out=$(xudo doctor)
 printf '%s\n' "$doctor_out" | grep -Fq 'no service lifecycle rule: copy /usr/share/xudo/examples/20-services-lifecycle.toml to /etc/xudo/rules.d/ and list your units' || fail "doctor omitted the lifecycle note"
+# purge_keeps_an_operator_edited_drop_in (the sysctl one): uninstall leaves it
+# with a warning, and purge keeps it and says so.
+{ cat /tmp/ptrace.conf; echo '# mine'; } >"$ptrace"
 apt purge xudo
+grep -qx '# mine' "$ptrace" || fail "purge removed an edited ptrace drop-in"
+grep -Fq "WARNING: $ptrace was left in place" /tmp/apt.log || fail "the uninstall did not name the edited ptrace drop-in"
+grep -Fq "were edited: $ptrace" /tmp/apt.log || fail "purge did not name the edited ptrace drop-in"
+rm -f "$ptrace"
 
 # A rule the operator removed is not put back by an upgrade.
 deb_install ./old.deb
@@ -322,10 +373,30 @@ gone $rule
 [ ! -e "$timer" ] && [ ! -L "$timer" ] || fail "upgrade re-enabled a timer the operator disabled"
 grep -q 'no xudo rule installed' /tmp/apt.log || fail "upgrade did not report the missing rule"
 
-# The real package, the one that is signed: a fresh install on a clean state,
-# with the same assertions as the first row.
+# remove_runs_uninstall_and_never_fails_dpkg: the rule is no longer xudo's
+# text, so the uninstall stops at it; remove and purge finish, keep it, name
+# it, and keep the ptrace drop-in a rule may still depend on.
 apt purge xudo
 gone $rule
+deb_install ./new.deb
+meta $rule "440 root:root"
+sed -i '1d' $rule
+cp /tmp/ptrace.conf "$ptrace"
+apt remove xudo
+[ -f $rule ] || fail "remove deleted an edited sudoers file"
+grep -Fq 'xudo: the uninstall stopped (exit' /tmp/apt.log || fail "prerm did not say the uninstall stopped: $(cat /tmp/apt.log)"
+grep -Fq "WARNING: left in place because it was edited: $rule." /tmp/apt.log || fail "postrm did not name the edited rule"
+dpkg -s xudo | grep -q '^Status: deinstall ok config-files' || fail "remove with an edited rule did not finish"
+gone /usr/bin/xudo
+apt purge xudo
+[ -f $rule ] || fail "purge deleted an edited sudoers file"
+cmp -s /tmp/ptrace.conf "$ptrace" || fail "purge removed the ptrace drop-in while a rule of xudo's stays"
+grep -Fq "kept $ptrace: a sudo or doas rule of xudo's is still in place" /tmp/apt.log || fail "purge did not say why it kept the ptrace drop-in"
+! dpkg -s xudo >/dev/null 2>&1 || fail "purge with an edited rule did not finish"
+rm -f $rule "$ptrace"
+
+# The real package, the one that is signed: a fresh install on a clean state,
+# with the same assertions as the first row.
 deb_install ./real.deb
 real_ver=$(dpkg-deb -f /tmp/real.deb Version)
 [ "$(dpkg-query -W -f='${Version}' xudo)" = "$real_ver" ] || fail "real.deb installed a different version"
@@ -352,4 +423,18 @@ matching_count=$(printf '%s\n' "$doctor_out" | grep -c 'rule package .*: matches
 [ "$matching_count" -eq "$rules_count" ] || fail "real.deb: doctor did not report every shipped rule as matches shipped"
 apt purge xudo
 gone /etc/xudo
+
+# remove_then_purge_leaves_no_xudo_path: after the last purge, no path that is
+# new since the row began names xudo or sits where xudo writes (sudoers.d,
+# doas.d, doas.conf, sysctl.d), unless a package the row installed ships it.
+# The audit log went with /var/lib/xudo; /var/log and apt and dpkg state are
+# not compared. Other new paths (a package's postinst state, account-file
+# backups) are counted, not failed: they are not xudo's.
+snapshot >/tmp/fs-after
+dpkg-query -W -f='${Package}\n' | LC_ALL=C sort >/tmp/pkgs-after
+LC_ALL=C comm -13 /tmp/pkgs-before /tmp/pkgs-after | while read -r p; do dpkg-query -L "$p"; done | LC_ALL=C sort -u >/tmp/pkg-files
+LC_ALL=C comm -13 /tmp/fs-before /tmp/fs-after | LC_ALL=C comm -23 - /tmp/pkg-files >/tmp/fs-new
+grep -Ei 'xudo|^/etc/sudoers\.d/|^/etc/doas|^/etc/sysctl\.d/' /tmp/fs-new >/tmp/fs-xudo || true
+[ ! -s /tmp/fs-xudo ] || { cat /tmp/fs-xudo >&2; fail "remove_then_purge_leaves_no_xudo_path: purge left the paths above"; }
+echo "new paths that are not xudo's: $(wc -l </tmp/fs-new)"
 echo "row ok"

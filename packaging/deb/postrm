@@ -1,14 +1,81 @@
 #!/bin/sh
-# A rule left behind is a security defect: fail loudly rather than leave one.
-# /usr/bin/xudo is already gone, so the leftover has to be deleted by hand.
+# prerm ran `xudo install --uninstall`, which removes what xudo wrote byte for
+# byte and leaves an edited file. Such a file is not xudo's to delete: it is
+# named here, loudly, and the removal goes on (/usr/bin/xudo is gone already).
+#
+# Purge removes what xudo wrote and nobody edited: a file it writes whole is
+# compared byte for byte, and a file with fields (a registry entry, a unit
+# drop-in) is rebuilt from its fields in xudo's format and compared, so a line
+# added, removed or changed outside a field's value is an edit. Anything else
+# stays and is named. xudo never creates an account (`xudo agent enrol` needs
+# one that exists), so purge deletes none.
 set -eu
+
+# purge-helpers-begin (crates/xudo-backend/tests/purge_script.rs runs these)
+MARKER='# Managed by xudo.'
+# Exit 0 when $1 is a regular file and not a link.
+regular() { [ -f "$1" ] && [ ! -L "$1" ]; }
+# `xudo install --agent-path --raise-ptrace-scope`'s drop-in, exactly.
+is_ptrace_drop_in() {
+    regular "$1" && cmp -s - "$1" <<'XUDO_PTRACE'
+# Managed by xudo. Remove with `sudo xudo install --uninstall`.
+#
+# At kernel.yama.ptrace_scope = 0 any process can attach to any other process
+# of its uid and read what is typed there, a sudo password included. 1 limits
+# that to a process's own children. Named 05- so that any later file setting
+# this value, higher or lower, still wins.
+kernel.yama.ptrace_scope = 1
+XUDO_PTRACE
+}
+# `xudo agent enrol`'s registry entry for label $2.
+is_enrol_registry() {
+    regular "$1" || return 1
+    joined=$(sed -n '2s/^# xudo-joined-groups: //p' "$1")
+    account=$(sed -n 's/^account = "\(.*\)"$/\1/p' "$1" | head -n 1)
+    reviewers=$(sed -n 's/^reviewers = \[\(.*\)\]$/\1/p' "$1" | head -n 1)
+    {
+        printf '%s\n' "$MARKER"
+        if [ -n "$joined" ]; then printf '# xudo-joined-groups: %s\n' "$joined"; fi
+        printf 'label = "%s"\nway = "service"\naccount = "%s"\nreviewers = [%s]\nmax-sessions = 1\n' \
+            "$2" "$account" "$reviewers"
+    } | cmp -s - "$1"
+}
+# `xudo agent enrol`'s unit drop-in.
+is_enrol_drop_in() {
+    regular "$1" || return 1
+    user=$(sed -n '3s/^User=//p' "$1")
+    start=$(sed -n '4s/^ExecStart=//p' "$1")
+    printf '%s\n[Service]\nUser=%s\nExecStart=%s\n' "$MARKER" "$user" "$start" | cmp -s - "$1"
+}
+# `xudo agent enrol`'s empty credentials file for label $2.
+is_enrol_env_stub() {
+    regular "$1" &&
+        printf "%s\n# Credentials for xudo-agent@%s.service: KEY=value, one per line. Root's alone (0600).\n" \
+            "$MARKER" "$2" | cmp -s - "$1"
+}
+# A rule pack `xudo rules add` installed.
+# shellcheck disable=SC2016 # the backquotes are the marker's own text
+is_pack() {
+    regular "$1" &&
+        [ "$(head -n 1 "$1")" = '# Managed by xudo. Rule pack: installed by `xudo rules add`; remove it with `xudo rules remove`.' ]
+}
+# purge-helpers-end
+
+# The sudo or doas rule of xudo's that is still in place, if any.
+rules_left() {
+    for f in /etc/sudoers.d/xudo /etc/doas.d/60-xudo.conf; do
+        if [ -e "$f" ] || [ -L "$f" ]; then printf ' %s' "$f"; fi
+    done
+    if [ -f /etc/doas.conf ] && grep -q '^### xudo:begin' /etc/doas.conf; then
+        printf ' %s' '/etc/doas.conf (its xudo block)'
+    fi
+}
+
 case $1 in
 remove | purge)
-    if [ -e /etc/sudoers.d/xudo ] || [ -L /etc/sudoers.d/xudo ] ||
-        [ -e /etc/doas.d/60-xudo.conf ] || [ -L /etc/doas.d/60-xudo.conf ] ||
-        { [ -f /etc/doas.conf ] && grep -q '^### xudo:begin' /etc/doas.conf; }; then
-        printf '%s\n' 'xudo: a sudo or doas rule is still installed; delete /etc/sudoers.d/xudo, /etc/doas.d/60-xudo.conf, or the xudo block in /etc/doas.conf by hand' >&2
-        exit 1
+    left=$(rules_left)
+    if [ -n "$left" ]; then
+        printf '%s\n' "xudo: WARNING: left in place because it was edited:$left. It is not xudo's to delete and may still grant something: read it, then delete or restore it by hand." >&2
     fi
     # Drop the removed units from systemd's view.
     if [ "$1" = remove ]; then
@@ -19,30 +86,62 @@ esac
 if [ "$1" = purge ]; then
     deb-systemd-helper purge xudod.socket >/dev/null || true
     deb-systemd-helper purge xudo-pasban.timer >/dev/null || true
-    # What `xudo agent enrol` wrote outside /etc/xudo: its drop-in, while it
-    # still starts with xudo's marker, and the directory once empty. An
-    # operator's own drop-in beside it stays. A dangling enablement link goes.
+    kept=
+    # The ptrace drop-in protects a passwordless line: it stays while a rule does.
+    ptrace=/etc/sysctl.d/05-xudo-ptrace-scope.conf
+    if [ -e "$ptrace" ] || [ -L "$ptrace" ]; then
+        if [ -n "$left" ]; then
+            printf '%s\n' "xudo: kept $ptrace: a sudo or doas rule of xudo's is still in place." >&2
+        elif is_ptrace_drop_in "$ptrace"; then
+            rm -f "$ptrace"
+        else
+            kept="$kept $ptrace"
+        fi
+    fi
+    # A candidate an interrupted install left, while it is still xudo's text.
+    for c in /etc/sudoers.d/xudo.candidate "$ptrace.candidate"; do
+        if regular "$c" && [ "$(head -n 1 "$c" | cut -c1-18)" = "$MARKER" ]; then rm -f "$c"; fi
+    done
+    # Enrolled agents: the drop-in, and its directory once empty. An
+    # operator's drop-in beside it stays. A dangling enablement link goes.
     for conf in /etc/systemd/system/xudo-agent@*.service.d/10-xudo.conf; do
-        { [ -f "$conf" ] && [ ! -L "$conf" ]; } || continue
-        if [ "$(head -n 1 "$conf")" = '# Managed by xudo.' ]; then
+        { [ -e "$conf" ] || [ -L "$conf" ]; } || continue
+        if is_enrol_drop_in "$conf"; then
             rm -f "$conf"
             rmdir "${conf%/*}" 2>/dev/null || true
+        else
+            kept="$kept $conf"
         fi
     done
     for link in /etc/systemd/system/*.wants/xudo-agent@*.service; do
         if [ -L "$link" ] && [ ! -e "$link" ]; then rm -f "$link"; fi
     done
-    # Credentials files under /etc/xudo/agents are the operator's: kept.
-    kept=
-    for env in /etc/xudo/agents/*.env; do
-        if [ -f "$env" ]; then kept="$kept $env"; fi
+    # /etc/xudo: dpkg has removed the conffiles. What enrol and `rules add`
+    # wrote goes, if unedited; every other file is the operator's.
+    for f in /etc/xudo/harnesses.d/*.toml; do
+        name=${f##*/}
+        if is_enrol_registry "$f" "${name%.toml}"; then rm -f "$f"; fi
     done
+    for f in /etc/xudo/agents/*.env; do
+        name=${f##*/}
+        if is_enrol_env_stub "$f" "${name%.env}"; then rm -f "$f"; fi
+    done
+    for f in /etc/xudo/rules.d/pack-*.toml; do
+        if is_pack "$f"; then rm -f "$f"; fi
+    done
+    if [ -d /etc/xudo ] && [ ! -L /etc/xudo ]; then
+        find /etc/xudo -depth -type d -empty -delete 2>/dev/null || true
+    fi
+    if [ -d /etc/xudo ]; then
+        creds=$(find /etc/xudo/agents -mindepth 1 -maxdepth 1 -name '*.env' 2>/dev/null | sort | tr '\n' ' ')
+        if [ -n "$creds" ]; then
+            printf '%s\n' "xudo: kept the harness credentials files: ${creds% }" >&2
+        fi
+        other=$(find /etc/xudo ! -type d ! -path '/etc/xudo/agents/*.env' | sort | tr '\n' ' ')
+        kept="$kept${other:+ ${other% }}"
+    fi
     if [ -n "$kept" ]; then
-        find /etc/xudo -mindepth 1 -maxdepth 1 ! -name agents -exec rm -rf {} +
-        printf 'xudo: kept the harness credentials files:%s
-' "$kept" >&2
-    else
-        rm -rf /etc/xudo
+        printf '%s\n' "xudo: kept files that are not xudo's or were edited:$kept" >&2
     fi
     # The audit log goes with a purge, as before; a remove keeps it.
     rm -rf /var/lib/xudo /run/xudo
