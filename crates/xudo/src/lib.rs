@@ -40,6 +40,7 @@ pub mod packs;
 pub mod probe;
 pub mod render;
 pub mod rules;
+mod setup;
 #[cfg(test)]
 mod test_broker;
 #[cfg(test)]

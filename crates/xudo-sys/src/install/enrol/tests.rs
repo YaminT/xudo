@@ -5,10 +5,48 @@
     clippy::indexing_slicing
 )]
 
+use crate::install::Installer;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
+
+#[test]
+fn setup_adds_the_human_through_the_existing_group_executor() {
+    struct NeverProbe;
+    impl crate::install::InstallProbe for NeverProbe {
+        fn verify(&self, _argv: &[String]) -> crate::install::ProbeResult {
+            crate::install::ProbeResult::Unavailable {
+                reason: "not used by setup".to_owned(),
+            }
+        }
+    }
+    let machine = Machine::root();
+    let installer = crate::install::HostInstaller::with_setup_ops(&NeverProbe, &machine);
+    installer.setup_add_user("alice").unwrap();
+    assert!(
+        machine
+            .calls()
+            .contains(&"add_member xudo alice".to_owned())
+    );
+}
+
+#[test]
+fn host_installer_reports_its_effective_uid_for_setup() {
+    struct NeverProbe;
+    impl crate::install::InstallProbe for NeverProbe {
+        fn verify(&self, _argv: &[String]) -> crate::install::ProbeResult {
+            crate::install::ProbeResult::Unavailable {
+                reason: "not used by setup".to_owned(),
+            }
+        }
+    }
+    let installer = crate::install::HostInstaller::new(&NeverProbe);
+    assert_eq!(
+        installer.effective_uid(),
+        rustix::process::geteuid().as_raw()
+    );
+}
 
 const PASSWD: &str = "root:x:0:0::/root:/bin/sh\nagent:x:990:990::/h:/usr/sbin/nologin\nalice:x:1000:1000::/h:/bin/sh\n";
 const SHADOW: &str = "agent:!:1::::::\n";

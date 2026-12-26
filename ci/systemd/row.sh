@@ -83,7 +83,23 @@ fi
 apt-get install -y -qq expect python3 procps uidmap >/dev/null
 id xudotest >/dev/null 2>&1 || useradd --create-home --user-group xudotest
 echo 'xudotest:pw' | chpasswd
-usermod -aG xudo xudotest
+set +e
+sudo sh -c '/usr/bin/xudo setup --user xudotest >/var/tmp/xudo-setup.log 2>&1'
+setup_rc=$?
+set -e
+if [ "$setup_rc" -ne 0 ] && [ "$setup_rc" -ne 19 ]; then
+    bad "xudo setup exited $setup_rc"
+    cat /var/tmp/xudo-setup.log >&2
+else
+    good "xudo setup completed its human account steps (exit $setup_rc)"
+fi
+grep -q 'setup complete: xudo install, added xudotest to xudo' /var/tmp/xudo-setup.log ||
+    bad "xudo setup did not report the completed steps"
+members=$(getent group xudo | cut -d: -f4)
+printf ',%s,' "$members" | grep -q ',xudotest,' || bad "xudo setup did not add xudotest to xudo"
+if grep -q NOPASSWD /etc/sudoers.d/xudo; then bad "xudo setup enabled a passwordless rule by default"; fi
+sudo sh -c '/usr/bin/xudo doctor --json >/var/tmp/xudo-setup-doctor.json 2>/dev/null' || true
+grep -q '"state": "off"' /var/tmp/xudo-setup-doctor.json || bad "doctor did not report agent path off after setup"
 
 # Hold one activated broker in its five-second read window while checking its
 # kernel attribute; the unit intentionally leaves NoNewPrivileges unset.

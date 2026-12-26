@@ -10,15 +10,18 @@ path. A human-required request waits in `ido`; a denied command never runs.
 
 ## Install
 
-Download the `.deb`, `SHA256SUMS`, and `.cosign.bundle` from the [GitHub Releases](https://github.com/YaminT/xudo/releases) page.
-Verify the checksum and signature as described in [howiwork.md](howiwork.md),
-then install (`<ver>` as the file names spell it, e.g. `0.1.0.beta.3`):
+Use the [verified install script](packaging/install/xudo-install.sh) from the
+[GitHub Release](https://github.com/YaminT/xudo/releases). Download the script
+and the signed checksum files, verify the script, then run it with an explicit
+tag:
 
 ```sh
-sudo apt install ./xudo_<ver>_<arch>.deb
-sudo usermod -aG xudo "$USER"   # then log out and back in
-xudo doctor
+curl -fLO https://github.com/YaminT/xudo/releases/download/<tag>/xudo-install.sh https://github.com/YaminT/xudo/releases/download/<tag>/SHA256SUMS https://github.com/YaminT/xudo/releases/download/<tag>/SHA256SUMS.cosign.bundle
+cosign verify-blob --bundle SHA256SUMS.cosign.bundle --certificate-identity https://github.com/YaminT/xudo/.github/workflows/release.yml@refs/tags/<tag> --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS && grep -F '  xudo-install.sh' SHA256SUMS | sha256sum --check
+bash ./xudo-install.sh --tag <tag>
 ```
+
+Then run `sudo xudo setup --user "$USER"` to install the human path and join the group.
 
 Supported: Debian 13, Ubuntu 24.04 and 26.04, amd64 and arm64. The package
 installs no passwordless rule. Passwordless harness execution is off by

@@ -95,6 +95,9 @@ jobs:
       contents: read
       id-token: write
     steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: xudo-deb-*
@@ -107,16 +110,20 @@ jobs:
           cosign-release: 'v2.4.1'
       - name: Create checksums and sign artifacts
         run: |
-          sha256sum -- *.deb *.cdx.json > SHA256SUMS
+          cp packaging/install/xudo-install.sh .
+          sha256sum -- *.deb *.cdx.json xudo-install.sh > SHA256SUMS
           for file in *.deb *.cdx.json SHA256SUMS; do
             cosign sign-blob --yes --bundle "$file.cosign.bundle" "$file"
           done
+          # Nine assets: two .debs, one SBOM, the installer, SHA256SUMS and
+          # four bundles. The signed SHA256SUMS covers the installer itself.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: xudo-release-artifacts
           path: |
             *.deb
             *.cdx.json
+            xudo-install.sh
             *.cosign.bundle
             SHA256SUMS
           if-no-files-found: error
@@ -137,4 +144,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" --verify-tag --draft --prerelease --title "$TAG" ./*.deb ./*.cdx.json ./SHA256SUMS ./*.cosign.bundle
+        run: gh release create "$TAG" --verify-tag --draft --prerelease --title "$TAG" ./*.deb ./*.cdx.json ./SHA256SUMS ./xudo-install.sh ./*.cosign.bundle

@@ -11,6 +11,16 @@ use xudo_backend::{Backend, uninstall_plan};
 
 use super::fake::FakeInstallOps;
 use super::*;
+
+#[test]
+fn refusing_installer_fails_closed_for_setup_operations() {
+    let installer = RefusingInstaller;
+    assert_eq!(installer.effective_uid(), u32::MAX);
+    assert_eq!(
+        installer.setup_add_user("alice"),
+        Err(InstallError::NoInstaller)
+    );
+}
 use crate::SysError;
 use crate::exec::Output;
 

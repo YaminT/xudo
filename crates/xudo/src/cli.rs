@@ -299,6 +299,9 @@ pub enum Command {
         raise_ptrace_scope: bool,
     },
 
+    /// Set up the human xudo group and, optionally, one enrolled harness.
+    Setup(SetupArgs),
+
     /// Enrol, list or remove a harness that runs as its own account.
     ///
     /// `enrol` and `remove` need root, like `install`, and grant nothing: an
@@ -359,6 +362,32 @@ pub enum Command {
         #[arg(long, value_enum, default_value = "agents")]
         format: DocFormatArg,
     },
+}
+
+/// Arguments for the guided, ordered setup operation.
+#[derive(Clone, Debug, Args)]
+pub struct SetupArgs {
+    /// Existing human account to add to the xudo group.
+    #[arg(long, required = true)]
+    user: String,
+    /// Show the exact steps and make no changes.
+    #[arg(long)]
+    dry_run: bool,
+    /// Enrol a service harness in this invocation.
+    #[arg(long, requires_all = ["account", "reviewer", "argv"])]
+    enrol: Option<String>,
+    /// Existing dedicated service account for --enrol.
+    #[arg(long, requires = "enrol")]
+    account: Option<String>,
+    /// Human reviewer for the enrolled harness.
+    #[arg(long, requires = "enrol")]
+    reviewer: Option<String>,
+    /// Also opt in to passwordless execution; requires --enrol.
+    #[arg(long, requires = "enrol")]
+    agent_path: bool,
+    /// Program and arguments for the enrolled service, after --.
+    #[arg(last = true, requires = "enrol")]
+    argv: Vec<String>,
 }
 
 /// `--format` for `agentdoc`.
@@ -592,6 +621,9 @@ pub fn run_with_installer_at_socket(
         ),
         Command::Config { schema, action } => config(cli, *schema, action.as_ref(), out, err),
         Command::Agent { action } => agent::run(platform, installer, action, out, err),
+        Command::Setup(args) => {
+            setup_command(platform, probe, installer, args, loaded.as_ref(), out, err)
+        }
         Command::Rules { action } => packs::run(&cli.rules, installer, action, out, err),
         Command::Install {
             dry_run,
@@ -657,6 +689,271 @@ pub fn run_with_installer_at_socket(
             );
             ExitCode::Delegated
         }),
+    }
+}
+
+fn setup_command(
+    platform: &Platform<'_>,
+    probe: &dyn Probe,
+    installer: &dyn Installer,
+    args: &SetupArgs,
+    loaded: Result<&LoadedRules, &crate::rules::LoadError>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> ExitCode {
+    let uid = installer.effective_uid();
+    if uid != 0 {
+        let _ = writeln!(
+            err,
+            "xudo: setup needs root (effective uid {uid}); nothing was changed"
+        );
+        return ExitCode::Unusable;
+    }
+    if args
+        .account
+        .as_deref()
+        .is_some_and(|account| crate::setup::same_account(platform.host, &args.user, account))
+    {
+        let _ = writeln!(
+            err,
+            "xudo: setup refused: --user and --account resolve to the same account; nothing was changed"
+        );
+        return ExitCode::Unusable;
+    }
+    if let Err(reason) = crate::setup::validate_user(platform.host, installer, &args.user) {
+        let _ = writeln!(err, "xudo: setup refused: {reason}; nothing was changed");
+        return ExitCode::Unusable;
+    }
+    if args.agent_path && args.enrol.is_none() {
+        let _ = writeln!(
+            err,
+            "xudo: --agent-path requires --enrol in this invocation"
+        );
+        return ExitCode::Unusable;
+    }
+    print_setup_plan(args, out);
+    if args.dry_run {
+        return setup_dry_run(platform, probe, installer, args, loaded, out, err);
+    }
+    setup_apply(platform, probe, installer, args, loaded, out, err)
+}
+
+fn print_setup_plan(args: &SetupArgs, out: &mut dyn Write) {
+    let _ = writeln!(out, "Setup plan for {}:", args.user);
+    let _ = writeln!(
+        out,
+        "  1. install the human-only xudo rule and required groups"
+    );
+    let _ = writeln!(out, "  2. add {} to the xudo group", args.user);
+    if args.enrol.is_some() {
+        let _ = writeln!(out, "  3. enrol the requested service harness");
+        if args.agent_path {
+            let _ = writeln!(
+                out,
+                "  4. opt in to the passwordless agent path after enrolment"
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "  agent path: off (both --enrol and --agent-path are required)"
+            );
+        }
+    } else {
+        let _ = writeln!(
+            out,
+            "  agent path: off (both --enrol and --agent-path are required)"
+        );
+    }
+}
+
+fn setup_dry_run(
+    platform: &Platform<'_>,
+    probe: &dyn Probe,
+    installer: &dyn Installer,
+    args: &SetupArgs,
+    loaded: Result<&LoadedRules, &crate::rules::LoadError>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> ExitCode {
+    let code = install(
+        platform.host,
+        probe,
+        installer,
+        &InstallMode {
+            dry_run: true,
+            show_contents: false,
+            uninstall: false,
+            agent_path: None,
+        },
+        out,
+        err,
+    );
+    if code != ExitCode::Delegated {
+        let _ = writeln!(err, "xudo: setup stopped before any changes");
+        return code;
+    }
+    let _ = writeln!(
+        out,
+        "  2. run /usr/sbin/usermod --append --groups xudo {}",
+        args.user
+    );
+    if let Some(label) = &args.enrol {
+        let request = setup_enrol_action(args, label, true);
+        let code = agent::run(platform, installer, &request, out, err);
+        if code != ExitCode::Delegated {
+            let _ = writeln!(err, "xudo: setup dry-run stopped before any changes");
+            return code;
+        }
+        if args.agent_path {
+            let code = install(
+                platform.host,
+                probe,
+                installer,
+                &InstallMode {
+                    dry_run: true,
+                    show_contents: false,
+                    uninstall: false,
+                    agent_path: Some((crate::agent_path::registry(loaded), false)),
+                },
+                out,
+                err,
+            );
+            if code != ExitCode::Delegated {
+                let _ = writeln!(err, "xudo: setup dry-run stopped before any changes");
+                return code;
+            }
+        }
+    }
+    ExitCode::Delegated
+}
+
+fn setup_apply(
+    platform: &Platform<'_>,
+    probe: &dyn Probe,
+    installer: &dyn Installer,
+    args: &SetupArgs,
+    loaded: Result<&LoadedRules, &crate::rules::LoadError>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> ExitCode {
+    let mut completed = Vec::new();
+    let mut install_out = Vec::new();
+    let mut install_err = Vec::new();
+    let code = install(
+        platform.host,
+        probe,
+        installer,
+        &InstallMode {
+            dry_run: false,
+            show_contents: false,
+            uninstall: false,
+            agent_path: None,
+        },
+        &mut install_out,
+        &mut install_err,
+    );
+    let install_unverified = code == ExitCode::Unusable
+        && std::str::from_utf8(&install_err)
+            .is_ok_and(|message| message.contains("installed, but NOT VERIFIED:"));
+    if code != ExitCode::Delegated && !install_unverified {
+        let _ = out.write_all(&install_out);
+        let _ = err.write_all(&install_err);
+        let _ = writeln!(err, "xudo: setup stopped; completed: none");
+        return code;
+    }
+    let _ = out.write_all(&install_out);
+    let _ = err.write_all(&install_err);
+    completed.push("xudo install".to_owned());
+    if let Err(failure) = installer.setup_add_user(&args.user) {
+        let _ = writeln!(
+            err,
+            "xudo: setup step 2 failed: {failure}; already completed: {}",
+            completed.join(", ")
+        );
+        return ExitCode::Unusable;
+    }
+    completed.push(format!("added {} to xudo", args.user));
+    let code = setup_optional_steps(
+        platform,
+        probe,
+        installer,
+        args,
+        loaded,
+        &mut completed,
+        (out, err),
+    );
+    if code != ExitCode::Delegated {
+        let _ = writeln!(
+            err,
+            "xudo: setup stopped; already completed: {}",
+            completed.join(", ")
+        );
+        return code;
+    }
+    let _ = writeln!(out, "setup complete: {}", completed.join(", "));
+    if install_unverified {
+        let _ = writeln!(
+            err,
+            "xudo: setup writes completed, but the install's functional probe was not verified"
+        );
+        ExitCode::Unusable
+    } else {
+        ExitCode::Delegated
+    }
+}
+
+fn setup_optional_steps(
+    platform: &Platform<'_>,
+    probe: &dyn Probe,
+    installer: &dyn Installer,
+    args: &SetupArgs,
+    loaded: Result<&LoadedRules, &crate::rules::LoadError>,
+    completed: &mut Vec<String>,
+    streams: (&mut dyn Write, &mut dyn Write),
+) -> ExitCode {
+    let (out, err) = streams;
+    if let Some(label) = &args.enrol {
+        let request = setup_enrol_action(args, label, false);
+        let code = agent::run(platform, installer, &request, out, err);
+        if code != ExitCode::Delegated {
+            return code;
+        }
+        completed.push(format!("enrolled {label}"));
+        if args.agent_path {
+            let registry = crate::agent_path::registry(loaded);
+            let code = install(
+                platform.host,
+                probe,
+                installer,
+                &InstallMode {
+                    dry_run: false,
+                    show_contents: false,
+                    uninstall: false,
+                    agent_path: Some((registry, false)),
+                },
+                out,
+                err,
+            );
+            return record_setup_agent_path(code, completed);
+        }
+    }
+    ExitCode::Delegated
+}
+
+fn record_setup_agent_path(code: ExitCode, completed: &mut Vec<String>) -> ExitCode {
+    if code == ExitCode::Delegated {
+        completed.push("enabled agent path".to_owned());
+    }
+    code
+}
+
+fn setup_enrol_action(args: &SetupArgs, label: &str, dry_run: bool) -> AgentAction {
+    AgentAction::Enrol {
+        label: label.to_owned(),
+        account: args.account.clone().unwrap_or_default(),
+        reviewers: args.reviewer.clone().into_iter().collect(),
+        dry_run,
+        argv: args.argv.clone(),
     }
 }
 
@@ -4295,6 +4592,9 @@ expect = "deny"
         plans: std::cell::RefCell<Vec<InstallPlan>>,
         answers: std::cell::RefCell<Vec<Result<InstallReport, xudo_sys::InstallError>>>,
         agent: AgentScript,
+        uid: std::cell::Cell<u32>,
+        added_users: std::cell::RefCell<Vec<String>>,
+        fail_add_user: std::cell::Cell<bool>,
     }
 
     /// What the agent calls were asked, and what each answers once.
@@ -4317,11 +4617,29 @@ expect = "deny"
                 plans: std::cell::RefCell::new(Vec::new()),
                 answers: std::cell::RefCell::new(answers.into_iter().rev().collect()),
                 agent: AgentScript::default(),
+                uid: std::cell::Cell::new(0),
+                added_users: std::cell::RefCell::new(Vec::new()),
+                fail_add_user: std::cell::Cell::new(false),
             }
         }
     }
 
     impl Installer for ScriptedInstaller {
+        fn effective_uid(&self) -> u32 {
+            self.uid.get()
+        }
+        fn setup_add_user(&self, user: &str) -> Result<(), xudo_sys::InstallError> {
+            self.added_users.borrow_mut().push(user.to_owned());
+            if self.fail_add_user.get() {
+                Err(xudo_sys::InstallError::Group {
+                    name: "xudo".to_owned(),
+                    reason: "scripted failure".to_owned(),
+                })
+            } else {
+                Ok(())
+            }
+        }
+
         fn run(&self, plan: &InstallPlan) -> Result<InstallReport, xudo_sys::InstallError> {
             self.plans.borrow_mut().push(plan.clone());
             self.answers
@@ -4581,7 +4899,7 @@ expect = "deny"
             0,
             0,
             0o644,
-            b"root:x:0:0::/root:/bin/sh\nnobody:x:65534:65534::/:/bin/false\n",
+            b"root:x:0:0::/root:/bin/sh\nagent:x:990:990::/home/agent:/usr/sbin/nologin\nalice:x:1000:1000::/home/alice:/bin/sh\nnobody:x:65534:65534::/:/bin/false\n",
         )
         .file("/etc/sudoers", 0, 0, 0o440, b"@includedir /etc/sudoers.d\n")
         .dir("/etc/sudoers.d", 0, 0, 0o750)
@@ -6173,5 +6491,542 @@ expect = "deny"
         let (code, out, err) = fx.run(&["agent", "remove", "codex"]);
         assert_eq!((code, out.as_str()), (ExitCode::Unusable, ""));
         assert!(err.contains("cannot modify the machine"), "{err}");
+    }
+
+    fn setup_host() -> MemoryHost {
+        MemoryHost::new(Caller {
+            uid: 1000,
+            gid: 1000,
+            groups: Lookup::Found(vec![]),
+        })
+        .dir("/", 0, 0, 0o755)
+        .dir("/etc", 0, 0, 0o755)
+        .file(
+            "/etc/passwd",
+            0,
+            0,
+            0o644,
+            b"root:x:0:0::/root:/bin/sh\nalice:x:1000:1000::/home/alice:/bin/sh\n",
+        )
+    }
+
+    fn run_setup_fixture(
+        args: &SetupArgs,
+        installer: &ScriptedInstaller,
+        host: &MemoryHost,
+    ) -> (ExitCode, String, String) {
+        run_setup_on_host(args, installer, host, &WorkingSudoProbe)
+    }
+
+    fn run_setup_on_host(
+        args: &SetupArgs,
+        installer: &ScriptedInstaller,
+        host: &MemoryHost,
+        probe: &dyn Probe,
+    ) -> (ExitCode, String, String) {
+        let fx = fixture("cli-setup-run");
+        let loaded = LoadedRules::from_dir(&fx.dir);
+        let platform = Platform {
+            ops: &BlindOps,
+            probe,
+            host,
+            path: None,
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = setup_command(
+            &platform,
+            probe,
+            installer,
+            args,
+            loaded.as_ref(),
+            &mut out,
+            &mut err,
+        );
+        (
+            code,
+            String::from_utf8_lossy(&out).into_owned(),
+            String::from_utf8_lossy(&err).into_owned(),
+        )
+    }
+
+    fn setup_args(dry_run: bool) -> SetupArgs {
+        SetupArgs {
+            user: "alice".to_owned(),
+            dry_run,
+            enrol: None,
+            account: None,
+            reviewer: None,
+            agent_path: false,
+            argv: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn setup_as_non_root_refuses_and_writes_nothing() {
+        let installer = ScriptedInstaller::answering(vec![]);
+        installer.uid.set(1000);
+        let (code, out, err) = run_setup_fixture(&setup_args(false), &installer, &setup_host());
+        assert_eq!(code, ExitCode::Unusable);
+        assert_eq!(out, "");
+        assert!(err.contains("needs root"), "{err}");
+        assert!(installer.plans.borrow().is_empty());
+        assert!(installer.added_users.borrow().is_empty());
+    }
+
+    #[test]
+    fn setup_dry_run_writes_nothing() {
+        let installer = ScriptedInstaller::answering(vec![]);
+        *installer.agent.list.borrow_mut() = Some(Ok(vec![]));
+        let (code, out, err) = run_setup_fixture(&setup_args(true), &installer, &setup_host());
+        assert_eq!(code, ExitCode::Delegated, "{err}");
+        assert!(out.contains("Nothing was written"), "{out}");
+        assert!(
+            out.contains("usermod --append --groups xudo alice"),
+            "{out}"
+        );
+        assert!(out.contains("agent path: off"), "{out}");
+        assert!(installer.plans.borrow().is_empty());
+        assert!(installer.added_users.borrow().is_empty());
+    }
+
+    #[test]
+    fn setup_dry_run_stops_when_the_install_plan_is_refused() {
+        let installer = ScriptedInstaller::answering(vec![]);
+        *installer.agent.list.borrow_mut() = Some(Ok(vec![]));
+        let (code, _, err) = run_setup_on_host(
+            &setup_args(true),
+            &installer,
+            &setup_host(),
+            &NoBackendProbe,
+        );
+        assert_eq!(code, ExitCode::Unusable);
+        assert!(err.contains("setup stopped before any changes"), "{err}");
+        assert!(installer.added_users.borrow().is_empty());
+    }
+
+    #[test]
+    fn setup_without_flags_never_enrols_or_turns_the_agent_path_on() {
+        let installer = ScriptedInstaller::answering(vec![]);
+        *installer.agent.list.borrow_mut() = Some(Ok(vec![]));
+        let (code, out, err) = run_setup_fixture(&setup_args(true), &installer, &setup_host());
+        assert_eq!(code, ExitCode::Delegated, "{err}");
+        assert!(out.contains("agent path: off"), "{out}");
+        assert_eq!(*installer.agent.asked.borrow(), ["list"]);
+    }
+
+    #[test]
+    fn setup_agent_path_needs_enrol_and_its_own_flag() {
+        let parsed = Cli::try_parse_from(["xudo", "setup", "--user", "alice", "--agent-path"]);
+        assert!(parsed.is_err());
+        let parsed = Cli::try_parse_from([
+            "xudo",
+            "setup",
+            "--user",
+            "alice",
+            "--enrol",
+            "worker",
+            "--account",
+            "agent",
+            "--reviewer",
+            "reviewer",
+            "--",
+            "/bin/true",
+        ]);
+        assert!(parsed.is_ok());
+        let installer = ScriptedInstaller::answering(vec![]);
+        *installer.agent.list.borrow_mut() = Some(Ok(vec![]));
+        let mut args = setup_args(true);
+        args.agent_path = true;
+        let (code, _, err) = run_setup_fixture(&args, &installer, &setup_host());
+        assert_eq!(code, ExitCode::Unusable);
+        assert!(err.contains("--agent-path requires --enrol"), "{err}");
+    }
+
+    #[test]
+    fn a_failed_step_names_what_was_already_done() {
+        let installer = ScriptedInstaller::answering(vec![Ok(report(
+            BackendKind::Sudo,
+            Verification::Verified,
+        ))]);
+        *installer.agent.list.borrow_mut() = Some(Ok(vec![]));
+        installer.fail_add_user.set(true);
+        let (code, _, err) = run_setup_fixture(&setup_args(false), &installer, &setup_host());
+        assert_eq!(code, ExitCode::Unusable);
+        assert!(err.contains("setup step 2 failed"), "{err}");
+        assert!(err.contains("already completed: xudo install"), "{err}");
+    }
+
+    #[test]
+    fn setup_finishes_safe_group_writes_after_an_unverified_human_install() {
+        let installer = ScriptedInstaller::answering(vec![Ok(report(
+            BackendKind::Sudo,
+            Verification::Unverified {
+                reason: "the broker is not running".to_owned(),
+            },
+        ))]);
+        *installer.agent.list.borrow_mut() = Some(Ok(vec![]));
+        let (code, out, err) = run_setup_fixture(&setup_args(false), &installer, &setup_host());
+        assert_eq!(code, ExitCode::Unusable);
+        assert_eq!(*installer.added_users.borrow(), ["alice"]);
+        assert!(
+            out.contains("setup complete: xudo install, added alice to xudo"),
+            "{out}"
+        );
+        assert!(err.contains("functional probe was not verified"), "{err}");
+    }
+
+    #[test]
+    fn setup_refuses_a_bad_user_before_running_an_executor() {
+        let installer = ScriptedInstaller::answering(vec![]);
+        *installer.agent.list.borrow_mut() = Some(Ok(vec![]));
+        let mut args = setup_args(false);
+        args.user = "root".to_owned();
+        let (code, out, err) = run_setup_fixture(&args, &installer, &setup_host());
+        assert_eq!(code, ExitCode::Unusable);
+        assert_eq!(out, "");
+        assert!(err.contains("uid 0"), "{err}");
+        assert!(installer.plans.borrow().is_empty());
+        assert!(installer.added_users.borrow().is_empty());
+    }
+
+    #[test]
+    fn setup_refuses_a_registered_harness_account_before_install() {
+        let installer = ScriptedInstaller::answering(vec![]);
+        *installer.agent.list.borrow_mut() = Some(Ok(vec![AgentRow {
+            agent: xudo_backend::enrol::Listed {
+                label: "agent".to_owned(),
+                account: "alice".to_owned(),
+                reviewers: vec!["reviewer".to_owned()],
+            },
+            state: "active".to_owned(),
+        }]));
+        let (code, out, err) = run_setup_fixture(&setup_args(false), &installer, &setup_host());
+        assert_eq!(code, ExitCode::Unusable);
+        assert_eq!(out, "");
+        assert!(err.contains("registered harness account alice"), "{err}");
+        assert!(installer.plans.borrow().is_empty());
+        assert!(installer.added_users.borrow().is_empty());
+    }
+
+    #[test]
+    fn setup_refuses_when_the_user_is_the_account_it_enrols() {
+        let installer = ScriptedInstaller::answering(vec![]);
+        let mut args = setup_args(false);
+        args.enrol = Some("codex".to_owned());
+        args.account = Some("alice".to_owned());
+        args.reviewer = Some("reviewer".to_owned());
+        args.argv = vec!["/usr/bin/true".to_owned()];
+
+        let (code, out, err) = run_setup_fixture(&args, &installer, &setup_host());
+
+        assert_eq!(code, ExitCode::Unusable);
+        assert_eq!(out, "");
+        assert!(err.contains("resolve to the same account"), "{err}");
+        assert!(installer.plans.borrow().is_empty());
+        assert!(installer.added_users.borrow().is_empty());
+        assert!(installer.agent.asked.borrow().is_empty());
+    }
+
+    #[test]
+    fn setup_refuses_passwd_aliases_before_any_installer_call() {
+        let installer = ScriptedInstaller::answering(vec![]);
+        let mut args = setup_args(false);
+        args.user = "alice".to_owned();
+        args.enrol = Some("codex".to_owned());
+        args.account = Some("alice-alias".to_owned());
+        args.reviewer = Some("reviewer".to_owned());
+        args.argv = vec!["/usr/bin/true".to_owned()];
+        let host = setup_host().file(
+            "/etc/passwd",
+            0,
+            0,
+            0o644,
+            b"root:x:0:0::/root:/bin/sh\nalice:x:1000:1000::/home/alice:/bin/sh\nalice-alias:x:1000:1000::/home/alice:/bin/sh\n",
+        );
+
+        let (code, out, err) = run_setup_fixture(&args, &installer, &host);
+
+        assert_eq!(code, ExitCode::Unusable);
+        assert_eq!(out, "");
+        assert!(err.contains("resolve to the same account"), "{err}");
+        assert!(installer.plans.borrow().is_empty());
+        assert!(installer.added_users.borrow().is_empty());
+        assert!(installer.agent.asked.borrow().is_empty());
+    }
+
+    #[test]
+    fn setup_checks_account_aliases_against_passwd_before_other_work() {
+        let installer = ScriptedInstaller::answering(vec![]);
+        let mut args = setup_args(false);
+        args.enrol = Some("codex".to_owned());
+        args.account = Some("missing".to_owned());
+        args.reviewer = Some("reviewer".to_owned());
+        args.argv = vec!["/usr/bin/true".to_owned()];
+        let (code, out, err) = run_setup_fixture(&args, &installer, &setup_host());
+        assert_eq!(code, ExitCode::Unusable);
+        assert_eq!(out, "");
+        assert!(
+            err.contains("cannot verify registered harness accounts"),
+            "{err}"
+        );
+
+        let absent = MemoryHost::new(Caller {
+            uid: 1000,
+            gid: 1000,
+            groups: Lookup::Found(vec![]),
+        })
+        .dir("/", 0, 0, 0o755)
+        .dir("/etc", 0, 0, 0o755);
+        let (code, out, err) = run_setup_fixture(&args, &installer, &absent);
+        assert_eq!(code, ExitCode::Unusable);
+        assert_eq!(out, "");
+        assert!(err.contains("/etc/passwd is missing"), "{err}");
+    }
+
+    #[test]
+    fn setup_dry_run_plans_enrol_without_applying_it() {
+        let installer = ScriptedInstaller::answering(vec![]);
+        *installer.agent.list.borrow_mut() = Some(Ok(vec![]));
+        *installer.agent.plan.borrow_mut() = Some(Ok(enrol_plan()));
+        let args = SetupArgs {
+            user: "alice".to_owned(),
+            dry_run: true,
+            enrol: Some("codex".to_owned()),
+            account: Some("agent".to_owned()),
+            reviewer: Some("alice".to_owned()),
+            agent_path: false,
+            argv: vec!["/usr/bin/codex".to_owned()],
+        };
+        let (code, out, err) =
+            run_setup_on_host(&args, &installer, &agent_host(b""), &WorkingSudoProbe);
+        assert_eq!(code, ExitCode::Delegated, "{err}");
+        assert!(
+            out.contains("3. enrol the requested service harness"),
+            "{out}"
+        );
+        assert!(out.contains("Nothing was written (--dry-run)"), "{out}");
+        assert!(
+            installer
+                .agent
+                .asked
+                .borrow()
+                .last()
+                .is_some_and(|asked| asked.starts_with("plan "))
+        );
+        assert!(installer.added_users.borrow().is_empty());
+    }
+
+    #[test]
+    fn setup_dry_run_stops_when_enrol_plan_is_refused() {
+        let installer = ScriptedInstaller::answering(vec![]);
+        *installer.agent.list.borrow_mut() = Some(Ok(vec![]));
+        *installer.agent.plan.borrow_mut() = Some(Err(xudo_sys::InstallError::NoInstaller.into()));
+        let args = SetupArgs {
+            user: "alice".to_owned(),
+            dry_run: true,
+            enrol: Some("codex".to_owned()),
+            account: Some("agent".to_owned()),
+            reviewer: Some("alice".to_owned()),
+            agent_path: false,
+            argv: vec!["/usr/bin/codex".to_owned()],
+        };
+        let (code, _, err) =
+            run_setup_on_host(&args, &installer, &agent_host(b""), &WorkingSudoProbe);
+        assert_eq!(code, ExitCode::Unusable);
+        assert!(
+            err.contains("setup dry-run stopped before any changes"),
+            "{err}"
+        );
+        assert!(installer.added_users.borrow().is_empty());
+    }
+
+    #[test]
+    fn setup_dry_run_with_agent_path_reuses_the_ptrace_refusal() {
+        let installer = ScriptedInstaller::answering(vec![]);
+        *installer.agent.list.borrow_mut() = Some(Ok(vec![]));
+        *installer.agent.plan.borrow_mut() = Some(Ok(enrol_plan()));
+        let args = SetupArgs {
+            user: "alice".to_owned(),
+            dry_run: true,
+            enrol: Some("codex".to_owned()),
+            account: Some("agent".to_owned()),
+            reviewer: Some("alice".to_owned()),
+            agent_path: true,
+            argv: vec!["/usr/bin/codex".to_owned()],
+        };
+        let host = nopass_host(b"0\n", &[]);
+        let (code, _, err) = run_setup_on_host(&args, &installer, &host, &WorkingSudoProbe);
+        assert_eq!(code, ExitCode::Unusable);
+        assert!(err.contains("ptrace_scope"), "{err}");
+        assert!(installer.added_users.borrow().is_empty());
+    }
+
+    #[test]
+    fn setup_dry_run_plans_agent_path_without_writing() {
+        let installer = ScriptedInstaller::answering(vec![]);
+        *installer.agent.list.borrow_mut() = Some(Ok(vec![]));
+        *installer.agent.plan.borrow_mut() = Some(Ok(enrol_plan()));
+        let args = SetupArgs {
+            user: "alice".to_owned(),
+            dry_run: true,
+            enrol: Some("codex".to_owned()),
+            account: Some("agent".to_owned()),
+            reviewer: Some("alice".to_owned()),
+            agent_path: true,
+            argv: vec!["/usr/bin/codex".to_owned()],
+        };
+        let (code, out, err) = run_setup_on_host(
+            &args,
+            &installer,
+            &nopass_host(b"1\n", &[]),
+            &WorkingSudoProbe,
+        );
+        assert_eq!(code, ExitCode::Delegated, "{err}");
+        assert!(out.contains("With --agent-path"), "{out}");
+        assert!(out.contains("Nothing was written (--dry-run)"), "{out}");
+    }
+
+    #[test]
+    fn setup_stops_before_writing_when_the_human_install_is_refused() {
+        let installer = ScriptedInstaller::answering(vec![]);
+        *installer.agent.list.borrow_mut() = Some(Ok(vec![]));
+        let (code, out, err) = run_setup_on_host(
+            &setup_args(false),
+            &installer,
+            &setup_host(),
+            &NoBackendProbe,
+        );
+        assert_eq!(code, ExitCode::Unusable);
+        assert!(err.contains("completed: none"), "{err}");
+        assert!(installer.added_users.borrow().is_empty());
+        assert!(!out.contains("setup complete"), "{out}");
+    }
+
+    #[test]
+    fn setup_enrols_after_adding_the_human_and_stops_before_agent_path_when_off() {
+        let installer = ScriptedInstaller::answering(vec![Ok(report(
+            BackendKind::Sudo,
+            Verification::Verified,
+        ))]);
+        *installer.agent.list.borrow_mut() = Some(Ok(vec![]));
+        *installer.agent.plan.borrow_mut() = Some(Ok(enrol_plan()));
+        *installer.agent.apply.borrow_mut() = Some(Ok(()));
+        let args = SetupArgs {
+            user: "alice".to_owned(),
+            dry_run: false,
+            enrol: Some("codex".to_owned()),
+            account: Some("agent".to_owned()),
+            reviewer: Some("alice".to_owned()),
+            agent_path: false,
+            argv: vec!["/usr/bin/codex".to_owned()],
+        };
+        let (code, out, err) =
+            run_setup_on_host(&args, &installer, &agent_host(b""), &WorkingSudoProbe);
+        assert_eq!(code, ExitCode::Delegated, "{err}");
+        assert_eq!(*installer.added_users.borrow(), ["alice"]);
+        assert!(out.contains("enrolled codex"), "{out}");
+        assert!(!out.contains("enabled agent path"), "{out}");
+    }
+
+    #[test]
+    fn setup_agent_path_failure_names_prior_steps() {
+        let installer = ScriptedInstaller::answering(vec![Ok(report(
+            BackendKind::Sudo,
+            Verification::Verified,
+        ))]);
+        *installer.agent.list.borrow_mut() = Some(Ok(vec![]));
+        *installer.agent.plan.borrow_mut() = Some(Ok(enrol_plan()));
+        *installer.agent.apply.borrow_mut() = Some(Ok(()));
+        let args = SetupArgs {
+            user: "alice".to_owned(),
+            dry_run: false,
+            enrol: Some("codex".to_owned()),
+            account: Some("agent".to_owned()),
+            reviewer: Some("alice".to_owned()),
+            agent_path: true,
+            argv: vec!["/usr/bin/codex".to_owned()],
+        };
+        let (code, _, err) =
+            run_setup_on_host(&args, &installer, &agent_host(b""), &WorkingSudoProbe);
+        assert_eq!(code, ExitCode::Unusable);
+        assert!(
+            err.contains("already completed: xudo install, added alice to xudo, enrolled codex"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn setup_stops_after_enrol_executor_refuses() {
+        let installer = ScriptedInstaller::answering(vec![Ok(report(
+            BackendKind::Sudo,
+            Verification::Verified,
+        ))]);
+        *installer.agent.list.borrow_mut() = Some(Ok(vec![]));
+        *installer.agent.plan.borrow_mut() = Some(Ok(enrol_plan()));
+        *installer.agent.apply.borrow_mut() = Some(Err(xudo_sys::InstallError::NoInstaller.into()));
+        let args = SetupArgs {
+            user: "alice".to_owned(),
+            dry_run: false,
+            enrol: Some("codex".to_owned()),
+            account: Some("agent".to_owned()),
+            reviewer: Some("alice".to_owned()),
+            agent_path: false,
+            argv: vec!["/usr/bin/codex".to_owned()],
+        };
+        let (code, _, err) =
+            run_setup_on_host(&args, &installer, &agent_host(b""), &WorkingSudoProbe);
+        assert_eq!(code, ExitCode::Unusable);
+        assert!(err.contains("added alice to xudo"), "{err}");
+        assert!(!err.contains("enrolled codex"), "{err}");
+    }
+
+    #[test]
+    fn setup_records_agent_path_only_after_its_install_succeeds() {
+        let mut completed = vec!["xudo install".to_owned()];
+        assert_eq!(
+            record_setup_agent_path(ExitCode::Delegated, &mut completed),
+            ExitCode::Delegated
+        );
+        assert_eq!(completed, ["xudo install", "enabled agent path"]);
+        assert_eq!(
+            record_setup_agent_path(ExitCode::Unusable, &mut completed),
+            ExitCode::Unusable
+        );
+        assert_eq!(completed, ["xudo install", "enabled agent path"]);
+    }
+
+    #[test]
+    fn setup_command_dispatch_refuses_non_root_before_loading_account_state() {
+        let fx = fixture("cli-setup-dispatch");
+        let cli = Cli::try_parse_from([
+            "xudo",
+            "--rules",
+            fx.dir.to_str().unwrap(),
+            "setup",
+            "--user",
+            "alice",
+        ])
+        .unwrap();
+        let installer = ScriptedInstaller::answering(vec![]);
+        installer.uid.set(1000);
+        let host = setup_host();
+        let platform = Platform {
+            ops: &BlindOps,
+            probe: &WorkingSudoProbe,
+            host: &host,
+            path: None,
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = run_with_installer_at_socket(
+            &cli,
+            &platform,
+            &installer,
+            Path::new("/run/xudo/test.sock"),
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(code, ExitCode::Unusable);
+        assert!(String::from_utf8(err).unwrap().contains("needs root"));
+        assert!(out.is_empty());
     }
 }

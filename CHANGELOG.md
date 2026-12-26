@@ -20,6 +20,18 @@ All notable changes to xudo are documented here. This project follows
 
 ### Security
 
+- `sudo xudo setup --user NAME` is an ordered root-only setup path. It installs
+  the human-only backend rule, adds only a verified non-system local human
+  account to `xudo`, and optionally enrols a separate harness and enables the
+  agent path only when both flags were requested. It never infers the human
+  from the environment, and each refusal stops with the completed steps named
+  (`setup_never_adds_root_or_an_unknown_user`,
+  `setup_never_adds_a_harness_account_to_the_group`).
+- The release includes a verified install script. It requires a tag, checks the
+  exact Debian asset against signed `SHA256SUMS`, verifies both signatures with
+  the pinned release identity, then invokes sudo apt; it does not execute the
+  downloaded package contents before installation.
+
 - The `any-deb-name` clause no longer runs the `regex` crate on an `apt-get`
   operand. A hand-written reader takes the only syntax that can reach it
   (`.` any byte, `+` one or more of the byte before, a run of `+` one `+`,

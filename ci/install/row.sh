@@ -405,6 +405,26 @@ EOF
     expect_rc 0 "a second uninstall"
     visudo -c >/dev/null || fail "the configuration is invalid after uninstall"
 
+    # 7b. Guided setup dry-run is byte- and membership-identical; the real
+    #     run uses only the existing human-auth rule, then adds the explicit
+    #     human account. Its probe is unavailable in this isolated lane, so it
+    #     exits 19 while clearly reporting the completed safe writes.
+    useradd --create-home --shell /bin/bash xudotest
+    printf '%s\n' "$(sum "$dest")" >/var/tmp/xudo-setup-rule.before
+    try setupdry setup --user xudotest --dry-run
+    expect_rc 0 "setup dry-run"
+    expect_out setupdry "Nothing was written"
+    [ "$(sum "$dest")" = "$(cat /var/tmp/xudo-setup-rule.before)" ] || fail "setup dry-run changed the sudoers rule"
+    [ -z "$(getent group xudo | cut -d: -f4)" ] || fail "setup dry-run changed xudo membership"
+    try setup setup --user xudotest
+    expect_rc 19 "setup with unavailable functional probe"
+    expect_out setup "setup complete: xudo install, added xudotest to xudo"
+    members=$(getent group xudo | cut -d: -f4)
+    printf ',%s,' "$members" | grep -q ',xudotest,' || fail "setup did not add xudotest to xudo"
+    if grep -q NOPASSWD "$dest"; then fail "setup enabled a passwordless rule by default"; fi
+    run_xudo doctor --json >"$out/setup-doctor.json" 2>"$out/setup-doctor.err" || true
+    has "$out/setup-doctor.json" '"state": "off"' || fail "doctor did not report agent path off after setup"
+
     # 8. Uninstall never removes what is not provably xudo's.
     printf '# mine\n' >"$dest"
     chmod 440 "$dest"

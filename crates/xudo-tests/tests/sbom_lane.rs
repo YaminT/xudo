@@ -124,14 +124,17 @@ fn the_release_signs_and_publishes_the_sbom() {
         release.contains("just sbom "),
         "the sbom job generates the SBOM"
     );
-    assert!(release.contains("sha256sum -- *.deb *.cdx.json > SHA256SUMS"));
+    assert!(release.contains("sha256sum -- *.deb *.cdx.json xudo-install.sh > SHA256SUMS"));
     assert!(release.contains("for file in *.deb *.cdx.json SHA256SUMS;"));
+    assert!(release.contains("Nine assets: two .debs, one SBOM, the installer"));
+    assert!(!release.contains("xudo-install.sh.cosign.bundle"));
     assert!(release.contains("cosign sign-blob --yes --bundle"));
     let create = release
         .lines()
         .find(|l| l.contains("gh release create"))
         .unwrap();
     assert!(create.contains("./*.cdx.json"), "{create}");
+    assert!(create.contains("./xudo-install.sh"), "{create}");
     // The bundle for the SBOM is published by the existing glob.
     assert!(create.contains("./*.cosign.bundle"), "{create}");
     // Only the sign job may mint an OIDC token.
@@ -146,6 +149,17 @@ fn the_release_signs_and_publishes_the_sbom() {
     let sign = release.split("\n  sign:").nth(1).unwrap();
     let sign = sign.split("\n  release:").next().unwrap();
     assert!(!sign.contains("just "), "the sign job builds nothing");
+}
+
+#[test]
+fn the_installer_is_covered_by_the_signed_checksum_asset_count() {
+    let release = read(".github/workflows/release.yml");
+    assert!(release.contains("arch: amd64") && release.contains("arch: arm64"));
+    assert!(release.contains("xudo-install.sh > SHA256SUMS"));
+    assert!(!release.contains("xudo-install.sh.cosign.bundle"));
+    let readme = read("README.md");
+    assert!(readme.contains("SHA256SUMS.cosign.bundle"));
+    assert!(readme.contains("grep -F '  xudo-install.sh' SHA256SUMS | sha256sum --check"));
 }
 
 #[test]

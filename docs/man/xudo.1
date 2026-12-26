@@ -78,6 +78,20 @@ xudo \- decide whether a privileged command runs as root
 .RB [ \-\-raise\-ptrace\-scope ]]
 .RB [ options ]
 .br
+.B xudo setup
+.B \-\-user
+.I name
+.RB [ \-\-dry\-run ]
+.RB [ \-\-enrol
+.I label
+.B \-\-account
+.I account
+.B \-\-reviewer
+.IR name ]
+.RB [ \-\-agent\-path ]
+.RB [ \-\- program
+.RI [ argument ...]]
+.br
 .B xudo agent enrol
 .I label
 .B \-\-account
@@ -501,6 +515,44 @@ path never depends on it.
 The command marks security-relevant settings and says they are never
 settable from the environment.
 This binary does not read the environment for them.
+.TP
+.B setup
+Run the guided setup as root through the machine's own
+.BR sudo .
+For the human account, use
+.BR "sudo xudo setup --user \"$USER\"" ;
+the invoking shell expands
+.B $USER
+before sudo starts. xudo does not read
+.BR SUDO_USER ,
+ask for a password, or read a tty for input. The command refuses a non-root
+caller, uid 0, an unknown or system account, a malformed account name, and any
+registered harness account.
+.IP
+Setup prints its plan and performs, in order, the human-only
+.B install
+plan, the requested user's addition to group
+.BR xudo ,
+optional harness enrollment, and optional
+.BR install \ \-\-agent\-path .
+Each failure stops the sequence and names the completed steps. The passwordless
+agent path stays off unless both
+.B \-\-enrol
+and
+.B \-\-agent\-path
+are present; it retains all refusals of
+.BR install \ \-\-agent\-path .
+.B \-\-agent\-path
+alone is refused. The enrolled account is supplied separately with
+.BR \-\-account ;
+the human named by
+.B \-\-user
+is never inferred from the environment.
+.B \-\-dry\-run
+prints the full available plan and writes nothing.
+When the human-only install is written but its functional probe cannot run,
+setup completes the requested safe steps, says the install was not verified,
+and exits 19.
 .TP
 .B agent
 Enrol, list or remove a harness that runs headless as its own account.
