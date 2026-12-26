@@ -1,5 +1,5 @@
 //! The record an enrolled service's unit writes about itself: the logic of
-//! `xudo-session record <label>` and `xudo-session void <label>`.
+//! `xudod unit-record record <label>` and `xudod unit-record void <label>`.
 //!
 //! A service harness is not started through a scope xudo created; systemd
 //! starts `xudo-agent@<label>.service` under `xudo.slice`. `ExecStartPre=+`
@@ -55,7 +55,7 @@ const SERVICE_MANAGER: u32 = 1;
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub enum UnitRecordError {
     /// The command line is not `record <label>` or `void <label>`.
-    #[error("usage: xudo-session record <label> | void <label>")]
+    #[error("usage: xudod unit-record record <label> | void <label>")]
     Usage,
     /// Not uid 0.
     #[error("refused: not run as root")]
@@ -150,7 +150,9 @@ pub struct Exit {
     pub message: String,
 }
 
-/// Runs `argv` (program name first) against this host.
+/// Runs `argv` against this host. `argv` starts at the subcommand
+/// (`unit-record record <label>`): its first word is skipped like a program
+/// name, and [`crate::command`] has already checked it.
 #[must_use]
 pub fn run(argv: &[OsString]) -> Exit {
     let cgroups = HostCgroup::open();
@@ -192,7 +194,7 @@ fn cgroups_seam<T: CgroupCalls>(
     }
 }
 
-/// Runs `argv` (program name first) against `env`.
+/// Runs `argv` (subcommand first, skipped) against `env`.
 #[must_use]
 pub fn execute(argv: &[OsString], env: &Env<'_>) -> Exit {
     match dispatch(argv, env) {
@@ -202,7 +204,7 @@ pub fn execute(argv: &[OsString], env: &Env<'_>) -> Exit {
         },
         Err(error) => Exit {
             status: error.status(),
-            message: format!("xudo-session: {error}"),
+            message: format!("xudod unit-record: {error}"),
         },
     }
 }
@@ -287,6 +289,11 @@ pub fn record(env: &Env<'_>, label: &str) -> Result<(), UnitRecordError> {
 
     env_file_is_trusted(env, label)?;
 
+    // The whole policy, not the registry alone: the registry comes out of the
+    // same trusted load as the rules (`xudo_gate::policy::load`), and the gate
+    // refuses every run when that load fails, so a lighter reader would only
+    // write records nothing can use. In `xudod` it costs no code: the broker
+    // makes the same load.
     let loaded = env.policy.load().map_err(|e| unavailable("policy", &e))?;
     let registry = &loaded.rules.harnesses;
     let entry = registry
@@ -555,13 +562,10 @@ args = [
         fields.extend((0..17).map(|_| "0".to_owned()));
         fields.push(starttime.to_string());
         let mut proc = MapSource::new()
-            .with(
-                "500/stat",
-                format!("500 (xudo-session) {}", fields.join(" ")),
-            )
+            .with("500/stat", format!("500 (xudod) {}", fields.join(" ")))
             .with(
                 "500/status",
-                "Name:\txudo-session\nUid:\t0\t0\t0\t0\nNSpid:\t500\n",
+                "Name:\txudod\nUid:\t0\t0\t0\t0\nNSpid:\t500\n",
             )
             .with("500/uid_map", "         0          0 4294967295\n");
         for kind in ["user", "pid", "cgroup", "mnt"] {
@@ -591,7 +595,7 @@ args = [
         }
 
         fn run(&self, words: &[&str]) -> Exit {
-            let mut argv = vec![OsString::from("xudo-session")];
+            let mut argv = vec![OsString::from("unit-record")];
             argv.extend(words.iter().map(OsString::from));
             execute(&argv, &self.env())
         }
@@ -1146,7 +1150,11 @@ args = [
         ] {
             let exit = world.run(words);
             assert_eq!(exit.status, 2, "{words:?}");
-            assert!(exit.message.starts_with("xudo-session: usage"), "{words:?}");
+            assert!(
+                exit.message
+                    .starts_with("xudod unit-record: usage: xudod unit-record record"),
+                "{words:?}"
+            );
         }
         assert_eq!(execute(&[], &world.env()).status, 2);
         assert!(world.spool.calls().is_empty());
@@ -1169,20 +1177,20 @@ args = [
         };
         let exit = world.run(&["record", "codex"]);
         assert_eq!(exit.status, 1);
-        assert_eq!(exit.message, "xudo-session: refused: not run as root");
+        assert_eq!(exit.message, "xudod unit-record: refused: not run as root");
     }
 
     #[test]
     fn the_host_helper_run_as_an_unprivileged_test_refuses() {
         let argv = [
-            OsString::from("xudo-session"),
+            OsString::from("unit-record"),
             OsString::from("record"),
             OsString::from("codex"),
         ];
         let exit = run(&argv);
         // Neither root nor a child of pid 1 here, whatever else the host has.
         assert_eq!(exit.status, 1);
-        assert!(exit.message.starts_with("xudo-session: refused"));
+        assert!(exit.message.starts_with("xudod unit-record: refused"));
         assert_eq!(run(&[]).status, 2);
     }
 

@@ -774,7 +774,7 @@ fn remove_stops_the_unit_first_and_deletes_the_registry_entry_last() {
         machine
             .calls()
             .iter()
-            .all(|c| !c.contains("void") && !c.contains("xudo-session"))
+            .all(|c| !c.contains("void") && !c.contains("unit-record"))
     );
 }
 

@@ -84,6 +84,24 @@ All notable changes to xudo are documented here. This project follows
   without one keeps its generation. `k=1=2` is refused
   (`a_prefix_range_refuses_a_second_equals`).
 
+### Changed
+
+- The record helper is now `xudod unit-record record|void <label>`, and
+  `/usr/libexec/xudo/xudo-session` is gone: one privileged binary fewer, and
+  a smaller package (amd64 1,892,564 to 1,811,680 bytes, arm64 1,665,072 to
+  1,591,620; the size ratchet is lowered to match). `xudo-agent@.service` runs
+  `+/usr/libexec/xudo/xudod unit-record record %i` and `... void %i`; every
+  refusal stays (uid 0, parent pid 1, pid 1's namespaces, the unit's own
+  cgroup, the registry, the environment file, the account). `xudod` with no
+  argument, as `xudod@.service` starts it, serves descriptor 0 as before;
+  any other first argument is a usage error (exit 2) that never reads or
+  answers descriptor 0
+  (`a_connection_on_descriptor_zero_is_never_served_when_there_is_an_argument`,
+  `an_argument_that_only_resembles_the_subcommand_serves_nothing`,
+  `a_user_running_unit_record_is_refused_and_nothing_is_written`). A running
+  agent unit picks up the new `ExecStopPost=` at the package's
+  `daemon-reload`.
+
 ### Upgrading
 
 - `40-tunables.toml` changed (a conffile: the sysctl rules now match

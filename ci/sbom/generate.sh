@@ -16,7 +16,7 @@ out=$(realpath -m "${1:?usage: generate.sh <output file>}")
 cd "$root"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-pkgs=(-p xudo-bin -p xudod-bin -p xudo-gate-bin -p xudo-session-bin -p ido-bin)
+pkgs=(-p xudo-bin -p xudod-bin -p xudo-gate-bin -p ido-bin)
 for triple in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
     # Every crate that is built; then the ones that end up linked (normal edges
     # only, not through a proc macro, whose subtree runs at build time).

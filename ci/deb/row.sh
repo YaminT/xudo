@@ -140,7 +140,9 @@ meta /run/xudo/req "700 root:root"
 meta /run/xudo/confirm "700 root:root"
 meta /run/xudo/sessions "700 root:root"
 meta /run/xudo/rate "700 root:root"
-meta /usr/libexec/xudo/xudo-session "755 root:root"
+meta /usr/libexec/xudo/xudod "755 root:root"
+# The record helper is `xudod unit-record`; no second privileged binary ships.
+gone /usr/libexec/xudo/xudo-session
 for u in xudo.slice xudo-agent@.service; do
     [ -f "/usr/lib/systemd/system/$u" ] || fail "$u not in the package"
     meta "/usr/lib/systemd/system/$u" "644 root:root"
@@ -149,12 +151,25 @@ done
 gone /etc/systemd/system/multi-user.target.wants/xudo-agent@.service
 # A template with no instance can never be enabled, so also look for an instance.
 ! ls /etc/systemd/system/*.wants/xudo-agent@* 2>/dev/null | grep -q . || fail "an xudo-agent instance is enabled"
-# The record helper runs as root with the unit's EnvironmentFile applied; being
-# static (no ld.so) is what makes LD_PRELOAD and friends inert for it.
+# The record helper (`xudod unit-record`) runs as root with the unit's
+# EnvironmentFile applied; being static (no ld.so) is what makes LD_PRELOAD and
+# friends inert for it.
 command -v readelf >/dev/null 2>&1 || deb_install binutils
-readelf -lW /usr/libexec/xudo/xudo-session >/tmp/session.elf 2>&1 || fail "readelf xudo-session"
-grep -q 'LOAD' /tmp/session.elf || fail "xudo-session is not an ELF executable"
-! grep -q 'INTERP' /tmp/session.elf || fail "xudo-session is dynamically linked (has PT_INTERP)"
+readelf -lW /usr/libexec/xudo/xudod >/tmp/xudod.elf 2>&1 || fail "readelf xudod"
+grep -q 'LOAD' /tmp/xudod.elf || fail "xudod is not an ELF executable"
+! grep -q 'INTERP' /tmp/xudod.elf || fail "xudod is dynamically linked (has PT_INTERP)"
+# Run by a user, the helper refuses and the record directory stays empty.
+set +e
+runuser -u nobody -- /usr/libexec/xudo/xudod unit-record record x >/tmp/unit-record.out 2>&1
+rc=$?
+set -e
+[ "$rc" -eq 1 ] || fail "xudod unit-record as nobody exited $rc, wanted 1: $(cat /tmp/unit-record.out)"
+grep -Fq 'xudod unit-record: refused: not run as root' /tmp/unit-record.out || fail "xudod unit-record as nobody: $(cat /tmp/unit-record.out)"
+# As root, but not started by pid 1 (the shell is the parent): refused too.
+sh -c '/usr/libexec/xudo/xudod unit-record record x >/tmp/unit-record.out 2>&1; echo "$?" >/tmp/unit-record.rc'
+[ "$(cat /tmp/unit-record.rc)" = 1 ] || fail "xudod unit-record from a shell exited $(cat /tmp/unit-record.rc), wanted 1"
+grep -Fq 'xudod unit-record: refused: not started by pid 1' /tmp/unit-record.out || fail "xudod unit-record from a shell: $(cat /tmp/unit-record.out)"
+[ -z "$(ls -A /run/xudo/sessions)" ] || fail "a refused unit-record left a record"
 ! grep -rqs NOPASSWD /etc/sudoers /etc/sudoers.d || fail "NOPASSWD found in sudoers after install"
 [ -L "$socket" ] || fail "socket was not enabled"
 [ -f /usr/lib/systemd/system/xudo-pasban.service ] || fail "pasban service not in the package"
