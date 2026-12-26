@@ -1,0 +1,52 @@
+---
+source: crates/xudo-bin/tests/man_page.rs
+expression: normalized
+---
+Set up the human xudo group and, optionally, one enrolled harness
+
+Usage: xudo setup [OPTIONS] --user <USER> [-- <ARGV>...]
+
+Arguments:
+  [ARGV]...
+          Program and arguments for the enrolled service, after --
+
+Options:
+      --rules <DIR>
+          Directory of rule files to load
+
+          [default: /etc/xudo/rules.d]
+
+      --user <USER>
+          Existing human account to add to the xudo group
+
+      --config-file <FILE>
+          The global settings file
+
+          [default: /etc/xudo/config.toml]
+
+      --dry-run
+          Show the exact steps and make no changes
+
+      --enrol <ENROL>
+          Enrol a service harness in this invocation
+
+      --output <OUTPUT>
+          Output format
+
+          Possible values:
+          - human: Prose, with the decision trace
+          - json:  The versioned decision envelope
+
+          [default: human]
+
+      --account <ACCOUNT>
+          Existing dedicated service account for --enrol
+
+      --reviewer <REVIEWER>
+          Human reviewer for the enrolled harness
+
+      --agent-path
+          Also opt in to passwordless execution; requires --enrol
+
+  -h, --help
+          Print help (see a summary with '-h')

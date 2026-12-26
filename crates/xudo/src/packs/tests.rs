@@ -105,6 +105,13 @@ impl Script {
 }
 
 impl Installer for Script {
+    fn effective_uid(&self) -> u32 {
+        0
+    }
+    fn setup_add_user(&self, _user: &str) -> Result<(), InstallError> {
+        Err(InstallError::NoInstaller)
+    }
+
     fn run(&self, _plan: &InstallPlan) -> Result<InstallReport, InstallError> {
         Err(InstallError::NoInstaller)
     }

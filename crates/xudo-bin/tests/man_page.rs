@@ -45,6 +45,26 @@ fn the_man_page_documents_every_subcommand() {
     }
 }
 
+#[test]
+fn setup_help_surface_is_snapshotted() {
+    let output = Command::new(env!("CARGO_BIN_EXE_xudo"))
+        .args(["setup", "--help"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let help = String::from_utf8(output.stdout).unwrap();
+    let normalized = help
+        .lines()
+        .map(str::trim_end)
+        .collect::<Vec<_>>()
+        .join("\n");
+    insta::assert_snapshot!(normalized);
+}
+
 /// The command names in the `Commands:` section of clap's `--help`.
 ///
 /// A command line is indented two spaces and starts with the name. A wrapped

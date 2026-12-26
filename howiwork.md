@@ -215,24 +215,31 @@ The supported package targets are Debian 13, Ubuntu 24.04 LTS, and Ubuntu
 Other distributions and releases are not supported.
 
 Download the `.deb`, `SHA256SUMS`, and its `.cosign.bundle` from the matching
-GitHub Release. Check the checksum and verify the package signature against the
-release workflow identity before installation. GitHub renders `~` as `.` in
-the Debian package filename; use this checksum command:
+GitHub Release, or download `xudo-install.sh` and its `.cosign.bundle` as files.
+Verify the script with the tag's pinned release workflow identity, then run
+`bash ./xudo-install.sh --tag <tag>`. The script requires an explicit tag,
+checks the exact host-architecture package against `SHA256SUMS`, verifies both
+the sums and package bundles, and only then asks sudo to install the package.
+It stops if `cosign` is missing; Ubuntu 24.04 users must first install and
+independently verify cosign from its [official releases](https://github.com/sigstore/cosign/releases).
+GitHub renders `~` as `.` in Debian package filenames, while `SHA256SUMS`
+keeps the `~`; the script handles that spelling when checking the exact asset.
 
 ```sh
-sed 's/~/./' SHA256SUMS | sha256sum -c --ignore-missing
-cosign verify-blob --bundle xudo_<ver>_<arch>.deb.cosign.bundle \
+cosign verify-blob --bundle xudo-install.sh.cosign.bundle \
   --certificate-identity https://github.com/YaminT/xudo/.github/workflows/release.yml@refs/tags/<tag> \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  xudo_<ver>_<arch>.deb
-sudo apt install ./xudo_<ver>_<arch>.deb
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com xudo-install.sh
+bash ./xudo-install.sh --tag <tag>
 ```
 
-Replace `<ver>`, `<arch>`, and `<tag>` with the version as the release's file
-names spell it, `amd64` or `arm64`, and the Git tag. GitHub turns the `~` of a
-Debian version into `.` in asset names, so for tag `v0.1.0-beta.3` the file is
-`xudo_0.1.0.beta.3_arm64.deb` (`<ver>` is `0.1.0.beta.3`), while `SHA256SUMS`
-keeps the `~`, which is why the check above rewrites it. xudo has no `curl | sh` installer.
+Replace `<tag>` with the selected Git tag. For setup, run
+`sudo xudo setup --user "$USER"`; the shell expands `$USER` before sudo starts,
+and xudo never infers the human account from the environment. This installs the
+human-only rule and adds that existing account to `xudo`. A harness account is
+refused; enrolment and the passwordless agent path remain separate opt-ins.
+If the human-only install was written but its functional probe could not run,
+setup still completes the explicitly requested safe group and enrollment
+steps, reports that the install was not verified, and exits 19.
 
 ## Limits
 

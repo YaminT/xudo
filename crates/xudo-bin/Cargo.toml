@@ -29,6 +29,7 @@ clap.workspace = true
 # The root-lane guard every `tests/root_*.rs` begins with.
 xudo-tests = { path = "../xudo-tests", version = "0.1.0-beta.1" }
 serde_json.workspace = true
+insta.workspace = true
 # The denial the fake broker in `tests/root_queue.rs` sends.
 xudo-policy = { path = "../xudo-policy", version = "0.1.0-beta.1" }
 rustix = { version = "1.1", default-features = false, features = [

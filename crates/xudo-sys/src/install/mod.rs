@@ -565,6 +565,16 @@ pub struct DirLock {
 
 /// Something that executes a plan: the seam the front-end holds.
 pub trait Installer {
+    /// Effective uid of the executor, used before any setup plan is run.
+    fn effective_uid(&self) -> u32;
+
+    /// Add an existing account to xudo's human-path group.
+    ///
+    /// # Errors
+    ///
+    /// When the account cannot be added or this context cannot modify the host.
+    fn setup_add_user(&self, user: &str) -> Result<(), InstallError>;
+
     /// Executes `plan`.
     ///
     /// # Errors
@@ -626,17 +636,39 @@ pub trait Installer {
 #[derive(Clone, Copy)]
 pub struct HostInstaller<'a> {
     probe: &'a dyn InstallProbe,
+    setup_ops: Option<&'a dyn EnrolOps>,
 }
 
 impl<'a> HostInstaller<'a> {
     /// An installer that checks its work with `probe`.
     #[must_use]
     pub fn new(probe: &'a dyn InstallProbe) -> Self {
-        Self { probe }
+        Self {
+            probe,
+            setup_ops: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_setup_ops(probe: &'a dyn InstallProbe, ops: &'a dyn EnrolOps) -> Self {
+        Self {
+            probe,
+            setup_ops: Some(ops),
+        }
     }
 }
 
 impl Installer for HostInstaller<'_> {
+    fn effective_uid(&self) -> u32 {
+        HostInstallOps::system().effective_uid()
+    }
+
+    fn setup_add_user(&self, user: &str) -> Result<(), InstallError> {
+        let system_ops = HostInstallOps::system();
+        let ops = self.setup_ops.unwrap_or(&system_ops);
+        ops.add_member("xudo", user)
+    }
+
     fn run(&self, plan: &InstallPlan) -> Result<InstallReport, InstallError> {
         finish(
             execute(plan, &HostInstallOps::system(), self.probe),
@@ -709,6 +741,14 @@ fn finish(
 pub struct RefusingInstaller;
 
 impl Installer for RefusingInstaller {
+    fn effective_uid(&self) -> u32 {
+        u32::MAX
+    }
+
+    fn setup_add_user(&self, _user: &str) -> Result<(), InstallError> {
+        Err(InstallError::NoInstaller)
+    }
+
     fn run(&self, _plan: &InstallPlan) -> Result<InstallReport, InstallError> {
         Err(InstallError::NoInstaller)
     }
