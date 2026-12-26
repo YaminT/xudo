@@ -104,10 +104,14 @@ All notable changes to xudo are documented here. This project follows
 
 - `apt remove` no longer fails when `xudo install --uninstall` stops at a
   rule file that is no longer xudo's text. The prerm says the uninstall
-  stopped, the postrm names each sudo or doas rule still in place in a
+  failed, the postrm names each sudo or doas rule still in place in a
   warning, and the removal finishes; before, it exited 1 and asked for the
   file to be deleted by hand. The file is never deleted: it is not xudo's
-  (`remove_runs_uninstall_and_never_fails_dpkg`).
+  (`remove_runs_uninstall_and_never_fails_dpkg`). When `/usr/bin/xudo` is
+  missing or not executable the prerm says the uninstall did not run, and the
+  warning says the rule is still in place "edited, or the uninstall did not
+  run or failed", not that it was edited
+  (`remove_without_the_binary_says_the_uninstall_did_not_run`).
 - `apt purge` removes only what xudo wrote and nobody edited: the ptrace-scope
   drop-in, byte for byte, and only once no rule of xudo's is left
   (`purge_removes_the_ptrace_drop_in_it_wrote`,

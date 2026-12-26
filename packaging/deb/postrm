@@ -75,7 +75,7 @@ case $1 in
 remove | purge)
     left=$(rules_left)
     if [ -n "$left" ]; then
-        printf '%s\n' "xudo: WARNING: left in place because it was edited:$left. It is not xudo's to delete and may still grant something: read it, then delete or restore it by hand." >&2
+        printf '%s\n' "xudo: WARNING: still in place (edited, or the uninstall did not run or failed):$left. It may still grant something: read it, then delete or restore it by hand." >&2
     fi
     # Drop the removed units from systemd's view.
     if [ "$1" = remove ]; then

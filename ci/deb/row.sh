@@ -384,8 +384,8 @@ sed -i '1d' $rule
 cp /tmp/ptrace.conf "$ptrace"
 apt remove xudo
 [ -f $rule ] || fail "remove deleted an edited sudoers file"
-grep -Fq 'xudo: the uninstall stopped (exit' /tmp/apt.log || fail "prerm did not say the uninstall stopped: $(cat /tmp/apt.log)"
-grep -Fq "WARNING: left in place because it was edited: $rule." /tmp/apt.log || fail "postrm did not name the edited rule"
+grep -Fq 'xudo: the uninstall failed (exit' /tmp/apt.log || fail "prerm did not say the uninstall failed: $(cat /tmp/apt.log)"
+grep -Fq "WARNING: still in place (edited, or the uninstall did not run or failed): $rule." /tmp/apt.log || fail "postrm did not name the edited rule"
 dpkg -s xudo | grep -q '^Status: deinstall ok config-files' || fail "remove with an edited rule did not finish"
 gone /usr/bin/xudo
 apt purge xudo
@@ -394,6 +394,46 @@ cmp -s /tmp/ptrace.conf "$ptrace" || fail "purge removed the ptrace drop-in whil
 grep -Fq "kept $ptrace: a sudo or doas rule of xudo's is still in place" /tmp/apt.log || fail "purge did not say why it kept the ptrace drop-in"
 ! dpkg -s xudo >/dev/null 2>&1 || fail "purge with an edited rule did not finish"
 rm -f $rule "$ptrace"
+
+# remove_without_the_binary_says_the_uninstall_did_not_run: /usr/bin/xudo gone
+# before remove. The rule stays, prerm says the uninstall did not run (not that
+# the rule was edited), postrm names the rule, and dpkg still finishes.
+deb_install ./new.deb
+meta $rule "440 root:root"
+rm -f /usr/bin/xudo
+apt remove xudo
+[ -f $rule ] || fail "remove without the binary deleted the rule"
+grep -Fq 'xudo: /usr/bin/xudo is missing or not executable, so the uninstall did not run' /tmp/apt.log || fail "prerm did not say the uninstall did not run: $(cat /tmp/apt.log)"
+grep -Fq "WARNING: still in place (edited, or the uninstall did not run or failed): $rule." /tmp/apt.log || fail "postrm did not name the rule the uninstall never reached"
+! grep -Fq 'xudo: the uninstall failed' /tmp/apt.log || fail "prerm said a failed uninstall when none ran"
+dpkg -s xudo | grep -q '^Status: deinstall ok config-files' || fail "remove without the binary did not finish"
+apt purge xudo
+! dpkg -s xudo >/dev/null 2>&1 || fail "purge after a remove without the binary did not finish"
+rm -f $rule
+
+# purge_keeps_a_group_it_did_not_create: a xudo group made before install is
+# the operator's. postinst writes no marker for it, and purge keeps it and says so.
+! getent group xudo >/dev/null || fail "a purge above left the group"
+groupadd xudo
+deb_install ./new.deb
+gone /var/lib/xudo/created-group-xudo
+apt purge xudo
+getent group xudo >/dev/null || fail "purge deleted a xudo group the package did not create"
+grep -Fq 'xudo: kept group xudo: the package did not create it' /tmp/apt.log || fail "purge did not say why it kept the group"
+groupdel xudo
+# purge_finishes_when_the_group_is_an_accounts_primary_group: groupdel refuses
+# it, and purge says so and finishes instead of failing dpkg.
+deb_install ./new.deb
+meta /var/lib/xudo/created-group-xudo "600 root:root"
+useradd --no-create-home -g xudo xudoprimary
+apt purge xudo
+! dpkg -s xudo >/dev/null 2>&1 || fail "purge with xudo as a primary group did not finish"
+getent group xudo >/dev/null || fail "groupdel deleted a primary group"
+grep -Fq 'xudo: kept group xudo: groupdel failed' /tmp/apt.log || fail "purge did not say groupdel failed: $(cat /tmp/apt.log)"
+gone /var/lib/xudo
+userdel xudoprimary
+groupdel xudo
+rm -f $rule
 
 # The real package, the one that is signed: a fresh install on a clean state,
 # with the same assertions as the first row.
