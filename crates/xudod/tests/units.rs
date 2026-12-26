@@ -935,11 +935,11 @@ fn the_agent_template_records_and_voids_as_root_through_the_installed_helper() {
     // name, from the one helper the package installs.
     assert_eq!(
         values(&unit, "Service", "ExecStartPre"),
-        ["+/usr/libexec/xudo/xudo-session record %i"]
+        ["+/usr/libexec/xudo/xudod unit-record record %i"]
     );
     assert_eq!(
         values(&unit, "Service", "ExecStopPost"),
-        ["+/usr/libexec/xudo/xudo-session void %i"]
+        ["+/usr/libexec/xudo/xudod unit-record void %i"]
     );
 }
 
@@ -1011,10 +1011,10 @@ fn the_package_ships_no_nopasswd_line_and_no_passwordless_gate() {
 }
 
 #[test]
-fn the_deb_installs_the_session_helper_as_root_only_writable_beside_the_broker() {
-    assert!(DEB_BUILD.contains(
-        "install -m 0755 \"$bin/xudod\" \"$bin/xudo-session\" \"$stage/usr/libexec/xudo/\""
-    ));
+fn the_deb_installs_the_broker_root_only_writable_and_no_separate_session_helper() {
+    // The record helper is `xudod unit-record`: one privileged binary, not two.
+    assert!(DEB_BUILD.contains("install -m 0755 \"$bin/xudod\" \"$stage/usr/libexec/xudo/\""));
+    assert!(!DEB_BUILD.contains("xudo-session"));
     // The units come in by glob, so a new file under packaging/systemd is shipped.
     assert!(DEB_BUILD.contains("install -m 0644 \"$root\"/packaging/systemd/*"));
 }

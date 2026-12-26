@@ -6,5 +6,5 @@
 #          measured on 2026-12-14 plus 1 % and is only ever lowered, in the
 #          same change that shrinks the package. Never raise it.
 # `ci/size/check.sh --final` (the release gate) enforces the lower of the two.
-amd64 2200000 1913800
-arm64 1900000 1681800
+amd64 2200000 1829800
+arm64 1900000 1607600

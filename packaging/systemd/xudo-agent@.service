@@ -1,7 +1,7 @@
 # One enrolled agent, headless, as its own non-root account. The instance name
 # is the label: it is the same text in the unit name, the record
-# /run/xudo/sessions/svc-<label>, and the registry entry. `xudo-session` refuses
-# to write a record for any cgroup but this unit's own.
+# /run/xudo/sessions/svc-<label>, and the registry entry. `xudod unit-record`
+# refuses to write a record for any cgroup but this unit's own.
 #
 # Not here, on purpose: ExecStart= and User=. `xudo agent enrol` (a later step)
 # writes both into a root-owned drop-in, so a package upgrade never overwrites
@@ -29,15 +29,15 @@ Slice=xudo.slice
 # The harness may not make cgroups of its own and move into them.
 Delegate=no
 # "-": no file is fine. Written 0600 root by enrol; never world-readable. systemd
-# applies it to the "+" lines too, so `xudo-session record` refuses a file that is
-# not root-owned, private and in a protected directory.
+# applies it to the "+" lines too, so `xudod unit-record record` refuses a file
+# that is not root-owned, private and in a protected directory.
 # `xudo agent enrol` refuses a drop-in directory that already holds files and, before it
 # enables the unit, asks systemd for User= and refuses any account but the registry's.
 EnvironmentFile=-/etc/xudo/agents/%i.env
 # "+": run with full privileges, as root, whatever User= says. The record helper
 # refuses unless pid 1 started it and its own cgroup is this unit.
-ExecStartPre=+/usr/libexec/xudo/xudo-session record %i
-ExecStopPost=+/usr/libexec/xudo/xudo-session void %i
+ExecStartPre=+/usr/libexec/xudo/xudod unit-record record %i
+ExecStopPost=+/usr/libexec/xudo/xudod unit-record void %i
 
 # What `xudo agent enrol` enables, so an enrolled harness comes back after a reboot.
 # Nothing enables an instance on install: the package ships the template only.

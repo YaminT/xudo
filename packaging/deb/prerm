@@ -3,8 +3,15 @@
 set -eu
 case $1 in
 remove | deconfigure)
+    # Byte for byte what xudo wrote goes. An edited file stays, and the
+    # uninstall says which and why; that must not keep the package installed.
+    # postrm names whatever rule is still in place.
     if [ -x /usr/bin/xudo ]; then
-        /usr/bin/xudo install --uninstall
+        rc=0
+        /usr/bin/xudo install --uninstall || rc=$?
+        if [ "$rc" -ne 0 ]; then
+            printf '%s\n' "xudo: the uninstall stopped (exit $rc) and left the file it names above in place; removing the package anyway. Delete or restore that file by hand." >&2
+        fi
     fi
     # Stop only matters when systemd is up. Disable removes the links either way.
     deb-systemd-invoke stop xudod.socket xudo-pasban.timer xudo-pasban.service >/dev/null || true

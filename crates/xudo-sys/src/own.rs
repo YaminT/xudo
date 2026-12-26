@@ -1,6 +1,6 @@
 //! What a process can read about itself, behind a seam.
 //!
-//! The unit-record helper (`xudo-session`) decides from its own uid, its own
+//! The unit-record helper (`xudod unit-record`) decides from its own uid, its own
 //! parent and its own start time. Reading them behind a trait lets a test
 //! stand in a helper that was not started by pid 1, without being root.
 
@@ -59,7 +59,7 @@ impl FakeOwn {
             uid,
             stat: Ok(ProcStat {
                 pid,
-                comm: b"xudo-session".to_vec(),
+                comm: b"xudod".to_vec(),
                 ppid: parent,
                 session: 0,
                 tty_nr: 0,
