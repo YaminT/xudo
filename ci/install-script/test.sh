@@ -31,15 +31,60 @@ CURL
 #!/usr/bin/env bash
 set -eu
 echo "verify $*" >>"$VERIFY_LOG"
+identity='https://github.com/YaminT/xudo/.github/workflows/release.yml@refs/tags/v0.1.0-beta.2'
+issuer='https://token.actions.githubusercontent.com'
+[[ $1 == verify-blob ]]
+shift
+while (($#)); do
+    case $1 in
+        --certificate-identity) [[ $2 == "$identity" ]] || exit 20; shift 2 ;;
+        --certificate-oidc-issuer) [[ $2 == "$issuer" ]] || exit 21; shift 2 ;;
+        --bundle) shift 2 ;;
+        *) shift ;;
+    esac
+done
 [[ ${COSIGN_FAIL:-} != 1 ]]
 COSIGN
     cat >"$tmp/case/bin/sudo" <<'SUDO'
 #!/usr/bin/env bash
 set -eu
-echo "apt $*" >>"$VERIFY_LOG"
+case ${1:-} in
+    mktemp)
+        mkdir -p "$STAGE_PARENT"
+        dir=$(mktemp -d "$STAGE_PARENT/stage.XXXXXX")
+        echo "$dir"
+        ;;
+    install)
+        shift
+        if [[ $1 == -d ]]; then
+            shift 7
+            mkdir -p "$1"
+            chmod 0700 "$1"
+        else
+            shift 6
+            cp "$1" "$2"
+            printf '%s\n' "$1" >"$SOURCE_PATH_LOG"
+        fi
+        ;;
+    sha256sum) shift; sha256sum "$1" ;;
+    rm) shift; rm -rf -- "$@" ;;
+    apt)
+        shift
+        staged=${@: -1}
+        if [[ ${SWAP_AFTER_VERIFY:-} == 1 ]]; then
+            download_deb=$(cat "$SOURCE_PATH_LOG")
+            printf 'attacker replacement\n' >"$download_deb"
+        fi
+        printf 'apt %s\n' "$*" >>"$VERIFY_LOG"
+        sha256sum "$staged" | cut -d ' ' -f 1 >"$APT_DIGEST"
+        ;;
+    *) echo "unexpected sudo command: $*" >&2; exit 97 ;;
+esac
 SUDO
     chmod +x "$tmp/case/bin/"*
     export FIXTURE_DIR="$tmp/case/assets" VERIFY_LOG="$tmp/case/log"
+    export STAGE_PARENT="$tmp/case" APT_DIGEST="$tmp/case/apt-digest"
+    export SOURCE_PATH_LOG="$tmp/case/source-path"
     export PATH="$tmp/case/bin:/usr/bin:/bin"
     unset COSIGN_FAIL || true
 }
@@ -64,15 +109,39 @@ if refuses_before_apt && grep -q 'verify cosign itself first' "$tmp/case/out"; t
 setup
 if "$script" >"$tmp/case/out" 2>&1; then echo 'FAIL: no_tag_refuses' >&2; exit 1; fi
 if grep -q 'no release was selected' "$tmp/case/out" && [[ ! -e $VERIFY_LOG ]]; then pass no_tag_refuses; else exit 1; fi
+for bad_tag in 'v0.1.0-beta.4/../x' 'v0.1.0-.*' $'v0.1.0-beta.2\n'; do
+    setup
+    if "$script" --tag "$bad_tag" >"$tmp/case/out" 2>&1; then
+        echo "FAIL: tricky tag was accepted: $bad_tag" >&2; exit 1
+    fi
+    if grep -q 'invalid release tag' "$tmp/case/out" && [[ ! -e $VERIFY_LOG ]]; then
+        pass "refuses_tricky_tag_${bad_tag//$'\n'/newline}"
+    else
+        exit 1
+    fi
+done
 setup
 if run; then
     verifications=$(grep -c '^verify ' "$VERIFY_LOG")
-    if [[ $verifications -eq 2 ]] && [[ $(grep -c '^apt ' "$VERIFY_LOG") -eq 1 ]]; then
+    expected_identity='https://github.com/YaminT/xudo/.github/workflows/release.yml@refs/tags/v0.1.0-beta.2'
+    if [[ $verifications -eq 2 ]] && [[ $(grep -c '^apt ' "$VERIFY_LOG") -eq 1 ]] \
+        && [[ $(grep -c -- "--certificate-identity $expected_identity" "$VERIFY_LOG") -eq 2 ]] \
+        && [[ $(grep -c -- '--certificate-oidc-issuer https://token.actions.githubusercontent.com' "$VERIFY_LOG") -eq 2 ]]; then
         pass the_script_runs_apt_only_after_both_verifications
     else
         echo 'FAIL: apt ordering or verification count' >&2; exit 1
     fi
 else
     cat "$tmp/case/out" >&2
+    exit 1
+fi
+setup
+export SWAP_AFTER_VERIFY=1
+original_digest=$(sha256sum "$tmp/case/assets/$deb" | cut -d ' ' -f 1)
+if run && [[ $(cat "$APT_DIGEST") == "$original_digest" ]]; then
+    pass a_deb_swapped_after_verification_is_not_installed
+else
+    cat "$tmp/case/out" >&2
+    echo 'FAIL: apt did not receive the staged verified bytes' >&2
     exit 1
 fi

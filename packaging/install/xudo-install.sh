@@ -21,7 +21,7 @@ while (($#)); do
     esac
 done
 [[ -n $tag ]] || { echo 'xudo-install: pass an explicit --tag vX.Y.Z; no release was selected' >&2; exit 2; }
-[[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || {
+[[ $tag != *$'\n'* && $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || {
     echo "xudo-install: invalid release tag: $tag" >&2
     exit 2
 }
@@ -44,7 +44,11 @@ deb_name="xudo_${asset_version}_${arch}.deb"
 base="https://github.com/$repo/releases/download/$tag"
 work=$(mktemp -d)
 chmod 0700 "$work"
-cleanup() { rm -rf -- "$work"; }
+stage=''
+cleanup() {
+    rm -rf -- "$work"
+    if [[ -n $stage ]]; then sudo rm -rf -- "$stage"; fi
+}
 trap cleanup EXIT HUP INT TERM
 
 download() {
@@ -88,4 +92,13 @@ cosign verify-blob --bundle "$work/$deb_name.cosign.bundle" \
     "$work/$deb_name" || { echo "xudo-install: cosign rejected $deb_name" >&2; exit 1; }
 
 echo "xudo-install: verified $deb_name and SHA256SUMS for $tag; installing"
-(cd "$work" && sudo apt install -y "./$deb_name")
+stage=$(sudo mktemp -d)
+sudo install -d -m 0700 -o root -g root "$stage"
+staged_deb="$stage/$deb_name"
+sudo install -m 0644 -o root -g root "$work/$deb_name" "$staged_deb"
+staged_digest=$(sudo sha256sum "$staged_deb" | cut -d ' ' -f 1)
+[[ $staged_digest == "$expected" ]] || {
+    echo "xudo-install: staged checksum mismatch for $deb_name" >&2
+    exit 1
+}
+sudo apt install -y "$staged_deb"
