@@ -5,12 +5,17 @@
 //! (`sudo -l -U`) can see. See `xudo-sys/tests/root_lane.rs` for the lane.
 
 #![cfg(feature = "root-tests")]
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::disallowed_methods
+)]
 
 use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
 
-use assert_cmd::Command;
+use std::process::Command;
 use xudo_tests::root_lane::root_guard;
 
 const XUDO: &str = env!("CARGO_BIN_EXE_xudo");

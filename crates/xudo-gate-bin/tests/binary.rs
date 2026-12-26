@@ -25,12 +25,14 @@
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
-    clippy::indexing_slicing
+    clippy::indexing_slicing,
+    // Every program here is named by an absolute path.
+    clippy::disallowed_methods
 )]
 
 use std::path::{Path, PathBuf};
 
-use assert_cmd::Command;
+use std::process::Command;
 
 /// The binary Cargo built for this package's tests.
 const GATE: &str = env!("CARGO_BIN_EXE_xudo-gate");

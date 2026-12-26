@@ -5,14 +5,18 @@
 //! one of them. This runs the real binary, the same way a user reads the help,
 //! and fails when a command it lists is absent from `docs/man/xudo.1`.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::disallowed_methods
+)]
 
-use assert_cmd::Command;
+use std::process::Command;
 
 #[test]
 fn the_man_page_documents_every_subcommand() {
-    let help = Command::cargo_bin("xudo")
-        .unwrap()
+    let help = Command::new(env!("CARGO_BIN_EXE_xudo"))
         .arg("--help")
         .output()
         .unwrap();

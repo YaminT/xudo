@@ -5,7 +5,70 @@ All notable changes to xudo are documented here. This project follows
 
 ## Unreleased
 
+### Breaking
+
+- The `pattern` matcher is gone. A rule file that still uses
+  `matcher = { pattern = "..." }` fails to load, the whole file as for any
+  parse error, with "the pattern matcher was removed in 0.1.0-beta.4: list
+  the exact names with one-of, or use a name matcher". No shipped rule or
+  example used it. Rewrite such a rule with `one-of` (the exact values) or a
+  `name` kind, and run `xudo check` (`a_pattern_rule_is_refused_with_a_migration_hint`).
+  A rule file without `pattern` keeps its generation hash
+  (`the_generation_of_a_rule_file_without_pattern_is_unchanged`). The harness
+  refusal "cannot use a pattern matcher" is gone with it, and the shipped
+  binaries no longer link the `regex` crate.
+
+### Security
+
+- The `any-deb-name` clause no longer runs the `regex` crate on an `apt-get`
+  operand. A hand-written reader takes the only syntax that can reach it
+  (`.` any byte, `+` one or more of the byte before, a run of `+` one `+`,
+  every other byte itself, ASCII case folded, searched anywhere in the name)
+  in one pass with no backtracking, at most one step per pattern byte per
+  name byte. It answers what the regex answered: `su.o`, `sud+o` and
+  `openssh-s.rver` still select protected packages, `g++` under `apt-get`
+  still matches the shipped protect rule as beta.3 documented, and an operand
+  the regex could not compile (a leading `+`) still counts as a match. One
+  narrowing: an operand longer than 64 bytes is a match without being read
+  (the regex already refused 66 dots under its size limit), so a dotted or
+  plus-bearing `apt-get` operand over 64 bytes is refused under a protect
+  rule. The clause's tests check it against a naive backtracking reference
+  written in the test itself
+  (`the_hand_matcher_agrees_with_the_reference_on_every_plain_name`,
+  `the_reference_reads_the_cases_apt_get_was_seen_to_read`,
+  `su_o_and_sud_plus_o_still_select_sudo`,
+  `a_leading_plus_operand_counts_as_a_match`,
+  `a_long_dot_plus_run_stays_linear`), the `apt_regex` fuzz target checks it
+  against the `regex` crate it replaced, which only the separate fuzz
+  workspace still depends on, and a deb-lane row shows real
+  `apt-get -s remove su.o` selecting sudo and xudo refusing it.
+- The same clause now also counts as a match an `apt-get` operand with `.`
+  or `+` and any byte outside ASCII letters, digits, `.`, `_`, `@`, `+` and
+  `-`: glibc reads `\`, `{` and `}` as more than themselves (`g\wg+v` and
+  `gpg+v{1}` select gpgv), and under a UTF-8 locale folds the case of a byte
+  above ASCII (`libſepol.` selects libsepol2). On either front end it counts
+  an operand whose `:arch` qualifier is anything but lowercase letters,
+  digits and `-` as a match: apt keeps `zzz:a|gpgv` whole and apt-get reads
+  it as a regex that selects gpgv; `x:|` selects every package. Both only
+  add matches, and no name a shipped action accepts changes decision
+  (`a_backslash_operand_counts_as_a_match`, `a_brace_operand_counts_as_a_match`,
+  `a_non_ascii_operand_counts_as_a_match`,
+  `a_pipe_after_a_colon_counts_as_a_match`,
+  `every_operand_the_old_reader_selected_is_still_selected`,
+  `a_dotted_or_plus_name_keeps_its_decision_through_the_shipped_rules`).
+
 ### Fixed
+
+- The dependency list each shipped binary embeds (cargo-auditable) named
+  `regex-automata`, `regex-syntax` and `aho-corasick`, which no binary links,
+  so the SBOM check failed. The test-only `assert_cmd` asked for `bstr` with
+  its default features, and `cargo metadata` merges features across test and
+  shipped code, so the audit data saw `bstr`'s optional `regex-automata`
+  edge. The binary tests now run their binary with `std::process::Command`.
+  `assert_cmd`, `predicates`, `predicates-core`, `predicates-tree`,
+  `difflib`, `float-cmp`, `normalize-line-endings`, `termtree`, `regex`,
+  `regex-automata` and `aho-corasick` are gone from `Cargo.lock`, and their
+  cargo-vet exemptions with them. `regex-syntax` stays, for `proptest` only.
 
 - The shipped sysctl actions (`xudo.sysctl.max-map-count`,
   `xudo.sysctl.inotify-watches`) granted `sysctl -q -w KEY VALUE`, which

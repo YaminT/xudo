@@ -19,7 +19,9 @@
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
-    clippy::indexing_slicing
+    clippy::indexing_slicing,
+    // Every program here is named by an absolute path.
+    clippy::disallowed_methods
 )]
 
 use xudo_tests::root_lane::root_guard;
@@ -28,7 +30,7 @@ use std::fs::{self, File, Permissions};
 use std::io::Write as _;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
-use assert_cmd::Command;
+use std::process::Command;
 
 const XUDO: &str = env!("CARGO_BIN_EXE_xudo");
 const SNIPPET: &str = "/etc/sudoers.d/xudo";

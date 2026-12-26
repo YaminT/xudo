@@ -143,8 +143,8 @@ impl Argv {
     /// So the argv a rule matches is byte-for-byte the argv the kernel receives.
     /// Two consequences, both deliberate:
     ///
-    /// * A rule that accepts both spellings must say so, with an enum or an
-    ///   anchored pattern. It cannot rely on the engine to unify them.
+    /// * A rule that accepts both spellings must say so, with an enum. It
+    ///   cannot rely on the engine to unify them.
     /// * The deny-list matches a joined flag by prefix as well as by exact
     ///   token, because there is no longer a normalization step to lean on.
     #[must_use]

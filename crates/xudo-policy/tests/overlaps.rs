@@ -76,7 +76,7 @@ exe = "/usr/bin/systemctl"
 args = [
   { name = "verb", matcher = { literal = "status" } },
   { name = "full", matcher = { literal = "--full" } },
-  { name = "unit", matcher = { pattern = "[a-z]+\\.service" } },
+  { name = "unit", matcher = { name = "service-unit-name" } },
 ]
 
 # Not compared: the same arguments for another program.
@@ -128,18 +128,19 @@ tier = "diag-read"
 exe = "/usr/local/bin/claim"
 args = [{ name = "dir", matcher = { path-under = { prefix = "/var" } } }]
 
-# Possible: two patterns cannot be intersected here.
+# Possible: two name kinds are compared through representatives only, and
+# these two share none.
 [[action]]
 id = "xudo.net.lookup-internal"
 tier = "diag-read"
 exe = "/usr/bin/host"
-args = [{ name = "host", matcher = { pattern = "[a-z]+\\.internal" } }]
+args = [{ name = "host", matcher = { name = "deb-name-literal" } }]
 
 [[action]]
 id = "xudo.net.lookup-any"
 tier = "diag-read"
 exe = "/usr/bin/host"
-args = [{ name = "target", matcher = { pattern = "[a-z.]+" } }]
+args = [{ name = "target", matcher = { name = "unit-name" } }]
 
 # Possible: the only shared argument list ends in a bare `--`, which the
 # engine drops before any rule sees it.
@@ -328,7 +329,7 @@ fn an_off_by_one_range_boundary_is_reported() {
 }
 
 #[test]
-fn two_patterns_are_reported_as_a_possible_overlap_rather_than_passed_over() {
+fn two_name_kinds_are_reported_as_a_possible_overlap_rather_than_passed_over() {
     let rules = fixture();
     let found = rules.overlaps();
     let overlap = found
@@ -339,8 +340,8 @@ fn two_patterns_are_reported_as_a_possible_overlap_rather_than_passed_over() {
         overlap.extent,
         Extent::Possible {
             reason: Undecided::Positions(vec![(
-                "`host` (pattern \"[a-z]+\\\\.internal\")".to_owned(),
-                "`target` (pattern \"[a-z.]+\")".to_owned()
+                "`host` (DebNameLiteral)".to_owned(),
+                "`target` (UnitName)".to_owned()
             )])
         }
     );

@@ -215,8 +215,6 @@ it; queue changes are made by the broker, not by rewriting its files.
 .RI \(dq technique ": " why \(dq.
 A rule that lists a harness fails to load when it uses a
 .B path\-under
-or
-.B pattern
 matcher, sets
 .BR agent\-allowed\ =\ false ,
 or runs a program on the vendored GTFOBins list (matched by exact basename or name stem, so python3.12 counts; a copy or renamed file is the deny-list's job, not this check). The last is lifted only by this
@@ -623,15 +621,16 @@ alias,
 a firewall or time-sync unit, and a journal unit, even when a rule lists it.
 .B unit\-name
 itself is not tightened.
-.TP
+.PP
+There is no
 .B pattern
-A regular expression.
-Anchors are added by the parser; a pattern that already starts with
-.B ^
-or ends with
-.B $
-is rejected.
-The compiled pattern is size-bounded.
+matcher: it was removed in 0.1.0\-beta.4, and a rule file that still uses
+one fails to load and says so.
+List the exact names with
+.BR one\-of ,
+or use a
+.B name
+matcher.
 .SH REPEAT
 .B repeat
 is how many arguments one position consumes.
@@ -760,6 +759,44 @@ if no
 existed.
 .B apt
 reads none of them as a regex, so for it they are compared exactly.
+Under
+.BR apt\-get ,
+an operand longer than 64 bytes that contains
+.B .
+or
+.B +
+is not read and counts as a match, and so does one that contains
+.B .
+or
+.B +
+and any byte other than an ASCII letter, a digit,
+.BR . ,
+.BR _ ,
+.BR @ ,
+.BR + ,
+or
+.BR \- :
+glibc reads
+.B \e
+and
+.B {
+as more than themselves, and folds the case of a byte above ASCII under a
+UTF\-8 locale.
+On either front end, an operand whose architecture qualifier (what follows the
+last
+.B :
+once a version or suite is cut at the last
+.B =
+or
+.BR / )
+holds anything but lowercase letters, digits and
+.B \-
+counts as a match:
+.B apt\-get
+reads
+.B zzz:a|gpgv
+whole, as a regex that selects
+.BR gpgv .
 .PP
 These name checks see only the explicit argv operands. They cannot identify
 indirect removals, such as an apt conflict that removes

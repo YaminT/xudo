@@ -23,7 +23,7 @@ use xudo_policy::{
     decision::ConfirmReason,
     engine::Settings,
     evaluate_command, load_rule_files,
-    matcher::{AnchoredPattern, ArgSpec, Repeat, match_argv},
+    matcher::{ArgSpec, Repeat, match_argv},
     overlap::Extent,
     rule::{ConfirmPolicy, Outcome},
 };
@@ -247,7 +247,7 @@ fn arb_outcome() -> impl Strategy<Value = Outcome> {
 const WAIVER: &str = "a generated technique for the property tests: the matchers pin every operand to a literal or a name, so the program cannot be steered at all";
 
 /// Lists `labels` on `action` the way a loadable harness rule is written: no
-/// `path-under` or `pattern` matcher, not human-only, and a waiver where the
+/// `path-under` matcher, not human-only, and a waiver where the
 /// program needs one. An empty list takes all of that back off.
 fn set_harness(action: &mut Action, labels: Vec<String>) {
     action.gtfobins_waiver = (!labels.is_empty()).then(|| WAIVER.to_owned());
@@ -260,12 +260,9 @@ fn set_harness(action: &mut Action, labels: Vec<String>) {
 
 /// Takes the matchers a harness rule may not use off `action`.
 fn drop_human_only_matchers(action: &mut Action) {
-    action.args.retain(|spec| {
-        !matches!(
-            spec.matcher,
-            Matcher::PathUnder { .. } | Matcher::Pattern(_)
-        )
-    });
+    action
+        .args
+        .retain(|spec| !matches!(spec.matcher, Matcher::PathUnder { .. }));
 }
 
 /// Builds an action `RuleSet::load` accepts.
@@ -978,17 +975,12 @@ fn arb_overlapping_matcher() -> impl Strategy<Value = Matcher> {
         Just(Matcher::Name(NameKind::UnitName)),
         Just(Matcher::Name(NameKind::ServiceUnitName)),
         Just(Matcher::Name(NameKind::Hostname)),
-        Just(Matcher::Pattern(AnchoredPattern::new("[a-z]+").unwrap())),
-        Just(Matcher::Pattern(AnchoredPattern::new("[0-9]+").unwrap())),
-        Just(Matcher::Pattern(
-            AnchoredPattern::new("[a-z]+\\.service").unwrap()
-        )),
-        // Patterns that overlap other matchers without sharing any probe with
-        // them, which is exactly where an analysis tempted to call "no probe
-        // matched" disjoint would go silent.
-        Just(Matcher::Pattern(AnchoredPattern::new("[a-z.]+").unwrap())),
-        Just(Matcher::Pattern(AnchoredPattern::new("[a-z0-9]+").unwrap())),
-        Just(Matcher::Pattern(AnchoredPattern::new("/opt/.+").unwrap())),
+        Just(Matcher::Name(NameKind::SysctlKey)),
+        Just(Matcher::Name(NameKind::RpmName)),
+        // A kind that shares no probe with unit-name, which is exactly where
+        // an analysis tempted to call "no probe matched" disjoint would go
+        // silent.
+        Just(Matcher::Name(NameKind::DebNameLiteral)),
     ]
 }
 
@@ -1481,7 +1473,7 @@ fn arb_test_block() -> impl Strategy<Value = String> {
 const ACTION_TEXTS: &[&str] = &[
     "[[action]]\nid = \"r.0\"\ntier = \"svc-control\"\nexe = \"/usr/bin/systemctl\"\nargs = [{ name = \"verb\", matcher = { literal = \"restart\" } }, { name = \"unit\", matcher = { name = \"unit-name\" } }]\n",
     "[[action]]\nid = \"r.1\"\ntier = \"pkg-install\"\nexe = \"/usr/bin/apt-get\"\nconfirm = \"always\"\nargs = [{ name = \"verb\", matcher = { literal = \"install\" } }, { name = \"pkg\", matcher = { name = \"deb-name\" }, repeat = { between = { min = 1, max = 4 } } }]\n",
-    "[[action]]\nid = \"r.2\"\ntier = \"critical\"\nexe = \"/usr/bin/systemctl\"\nargs = [{ name = \"verb\", matcher = { literal = \"restart\" } }, { name = \"unit\", matcher = { pattern = \"[a-z.]+\" } }]\n",
+    "[[action]]\nid = \"r.2\"\ntier = \"critical\"\nexe = \"/usr/bin/systemctl\"\nargs = [{ name = \"verb\", matcher = { literal = \"restart\" } }, { name = \"unit\", matcher = { name = \"service-unit-name\" } }]\n",
     "[[action]]\nid = \"r.3\"\ntier = \"diag-read\"\nexe = \"/usr/bin/journalctl\"\nagent-allowed = false\nargs = [{ name = \"flag\", matcher = { one-of = [\"-k\", \"-b\"] }, repeat = \"optional\" }]\n",
     "[[action]]\nid = \"r.4\"\ntier = \"svc-control\"\nexe = \"/bin/sh\"\n",
 ];

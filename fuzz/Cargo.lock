@@ -483,6 +483,7 @@ version = "0.0.0"
 dependencies = [
  "arbitrary",
  "libfuzzer-sys",
+ "regex",
  "serde_json",
  "toml",
  "xudo-gate",
@@ -510,7 +511,6 @@ name = "xudo-policy"
 version = "0.1.0-beta.3"
 dependencies = [
  "bstr",
- "regex",
  "serde",
  "sha2",
  "thiserror",

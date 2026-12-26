@@ -905,3 +905,60 @@ fn the_session_way_check_catches_the_old_claim() {
         "A registry entry with `way = \"session\"` is refused at load."
     )));
 }
+
+/// Whether `text` still offers the `pattern` matcher, removed in beta.4: a
+/// TOML example that uses it, or a man page that lists it as a kind.
+fn offers_the_removed_pattern_matcher(text: &str) -> bool {
+    text.contains("{ pattern =") || text.contains(".TP\n.B pattern\n")
+}
+
+#[test]
+fn no_doc_or_rule_file_offers_the_removed_pattern_matcher() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = vec![
+        "README.md".to_owned(),
+        "llms.txt".to_owned(),
+        "docs/man/xudo-rules.5".to_owned(),
+    ];
+    markdown_and_html_files(&root.join("site"), &mut files);
+    for directory in ["rules", "rules/examples"] {
+        for entry in fs::read_dir(root.join(directory)).unwrap() {
+            let path = entry.unwrap().path();
+            // A rule file, or a shipped example of one (`*.toml.example`).
+            let toml = |path: &Path| {
+                path.extension()
+                    .is_some_and(|extension| extension == "toml")
+            };
+            let example = path
+                .extension()
+                .is_some_and(|extension| extension == "example")
+                && toml(Path::new(path.file_stem().unwrap()));
+            if toml(&path) || example {
+                files.push(path.display().to_string());
+            }
+        }
+    }
+    let offering: Vec<_> = files
+        .iter()
+        .filter(|file| {
+            offers_the_removed_pattern_matcher(&fs::read_to_string(root.join(file)).unwrap())
+        })
+        .collect();
+    assert!(
+        offering.is_empty(),
+        "the removed pattern matcher is still offered in: {offering:?}"
+    );
+}
+
+#[test]
+fn the_pattern_check_catches_both_spellings() {
+    assert!(offers_the_removed_pattern_matcher(
+        r#"args = [{ name = "u", matcher = { pattern = "[a-z]+" } }]"#
+    ));
+    assert!(offers_the_removed_pattern_matcher(
+        ".TP\n.B pattern\nA regular expression.\n"
+    ));
+    assert!(!offers_the_removed_pattern_matcher(
+        ".PP\nThere is no\n.B pattern\nmatcher.\n"
+    ));
+}

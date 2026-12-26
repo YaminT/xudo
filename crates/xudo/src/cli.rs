@@ -3290,13 +3290,13 @@ args = [
 id = "xudo.net.lookup-internal"
 tier = "diag-read"
 exe = "/usr/bin/host"
-args = [{ name = "host", matcher = { pattern = "[a-z]+\\.internal" } }]
+args = [{ name = "host", matcher = { name = "deb-name-literal" } }]
 
 [[action]]
 id = "xudo.net.lookup-any"
 tier = "diag-read"
 exe = "/usr/bin/host"
-args = [{ name = "target", matcher = { pattern = "[a-z.]+" } }]
+args = [{ name = "target", matcher = { name = "unit-name" } }]
 "#,
             );
         let (code, out, err) = fx.run(&["check"]);
@@ -3454,7 +3454,7 @@ args = [{ name = "target", matcher = { pattern = "[a-z.]+" } }]
 
     #[test]
     fn check_rejects_an_unpinned_multicall_applet() {
-        let rules = "[[action]]\nid = \"x.any\"\ntier = \"diag-read\"\nexe = \"/usr/bin/coreutils\"\nargs = [{ name = \"a\", matcher = { pattern = \"[a-z]+\" } }]\n";
+        let rules = "[[action]]\nid = \"x.any\"\ntier = \"diag-read\"\nexe = \"/usr/bin/coreutils\"\nargs = [{ name = \"a\", matcher = { name = \"deb-name\" } }]\n";
         let (code, out, err) = Fixture::new("cli-check-unpinned-multicall")
             .write("10-rules.toml", rules)
             .run(&["check"]);

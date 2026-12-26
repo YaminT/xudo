@@ -1,10 +1,9 @@
 //! The open-unit lint matrix.
 //!
-//! `cargo miri test -p xudo-policy --lib` does not run this file. Each pattern
-//! fixture compiles a regex and matches it against every lifecycle verb, which
-//! is the miri overrun. The library test
-//! `open_unit_lint_witnesses_each_matcher_kind` still reaches every matcher
-//! arm, without a second regex per fixture. Native `cargo test` runs both.
+//! `cargo miri test -p xudo-policy --lib` does not run this file: each fixture
+//! is matched against every lifecycle verb, which is slow under miri. The
+//! library test `open_unit_lint_witnesses_each_matcher_kind` still reaches
+//! every matcher arm. Native `cargo test` runs both.
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -78,7 +77,7 @@ tier = \"svc-control\"
 exe = \"/bin/systemctl\"
 args = [
   { name = \"verb\", matcher = { literal = \"poweroff\" } },
-  { name = \"unit\", matcher = { pattern = \"[a-z.]+\" } },
+  { name = \"unit\", matcher = { name = \"unit-name\" } },
 ]
 ",
         true,
@@ -189,14 +188,14 @@ args = [
     expect_lint("not systemctl", not_systemctl, false);
     assert!(!loads(not_systemctl).has_systemctl_lifecycle_or_power());
     expect_lint(
-        "pattern that accepts no lifecycle verb",
+        "a verb position that accepts no lifecycle verb",
         "\
 [[action]]
 id = \"xudo.svc.status-ish\"
 tier = \"svc-control\"
 exe = \"/usr/bin/systemctl\"
 args = [
-  { name = \"verb\", matcher = { pattern = \"status[0-9]*\" } },
+  { name = \"verb\", matcher = { int-range = { lo = 0, hi = 9 } } },
   { name = \"unit\", matcher = { name = \"unit-name\" } },
 ]
 ",
@@ -236,22 +235,22 @@ args = [
 
 #[test]
 fn open_unit_lint_flags_a_matcher_that_can_be_the_verb() {
-    let pattern = "\
+    let open_verb = "\
 [[action]]
-id = \"xudo.svc.pattern\"
+id = \"xudo.svc.open-verb\"
 tier = \"svc-control\"
 exe = \"/usr/bin/systemctl\"
 args = [
-  { name = \"verb\", matcher = { pattern = \"[a-z-]+\" } },
+  { name = \"verb\", matcher = { name = \"deb-name\" } },
   { name = \"unit\", matcher = { name = \"unit-name\" } },
 ]
 ";
     expect_lint(
-        "pattern that accepts the verb, then an open unit",
-        pattern,
+        "name kind that accepts the verb, then an open unit",
+        open_verb,
         true,
     );
-    assert!(loads(pattern).has_systemctl_lifecycle_or_power());
+    assert!(loads(open_verb).has_systemctl_lifecycle_or_power());
     expect_lint(
         "name kind that accepts the verb",
         "\
@@ -274,7 +273,7 @@ id = \"xudo.svc.before\"
 tier = \"svc-control\"
 exe = \"/usr/bin/systemctl\"
 args = [
-  { name = \"verb\", matcher = { pattern = \"[a-z-]+\" } },
+  { name = \"verb\", matcher = { name = \"deb-name\" } },
   { name = \"unit\", matcher = { name = \"unit-name\" } },
   { name = \"again\", matcher = { literal = \"restart\" } },
 ]
@@ -307,7 +306,6 @@ id = \"xudo.svc.lifecycle\"
 tier = \"svc-control\"
 exe = \"/systemctl\"
 args = [
-  {{ name = \"pat\", matcher = {{ pattern = \"restart\" }} }},
   {{ name = \"num\", matcher = {{ int-range = {{ lo = 1, hi = 2 }} }} }},
   {{ name = \"path\", matcher = {{ path-under = {{ prefix = \"/srv\" }} }} }},
   {{ name = \"name\", matcher = {{ name = \"unit-name\" }} }},

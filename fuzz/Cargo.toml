@@ -21,6 +21,12 @@ xudo-gate = { path = "../crates/xudo-gate", features = ["fuzzing"] }
 xudod = { path = "../crates/xudod", features = ["fuzzing"] }
 arbitrary = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The oracle for apt_regex: the regex the deny clause's hand reader replaced.
+regex = { version = "1", default-features = false, features = [
+  "std",
+  "perf",
+  "unicode-case",
+] }
 toml = { version = "0.9", default-features = false, features = [
   "parse",
   "display",
@@ -114,6 +120,13 @@ bench = false
 [[bin]]
 name = "rule_pack"
 path = "fuzz_targets/rule_pack.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "apt_regex"
+path = "fuzz_targets/apt_regex.rs"
 test = false
 doc = false
 bench = false

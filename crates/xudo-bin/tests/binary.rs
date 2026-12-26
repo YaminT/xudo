@@ -10,14 +10,25 @@
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
-    clippy::indexing_slicing
+    clippy::indexing_slicing,
+    // Every program here is named by an absolute path.
+    clippy::disallowed_methods
 )]
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
-use assert_cmd::Command;
-use predicates::prelude::*;
-use predicates::str::contains;
+const XUDO: &str = env!("CARGO_BIN_EXE_xudo");
+
+/// What a shell receives: the exit code, then standard output and error.
+fn run(cmd: &mut Command) -> (Option<i32>, String, String) {
+    let output = cmd.output().unwrap();
+    (
+        output.status.code(),
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+    )
+}
 
 /// A rules directory under the workspace target dir — never `/tmp`.
 fn rules_dir(name: &str) -> PathBuf {
@@ -42,24 +53,25 @@ args = [
 }
 
 fn xudo(dir: &Path) -> Command {
-    let mut cmd = Command::cargo_bin("xudo").unwrap();
+    let mut cmd = Command::new(XUDO);
     cmd.arg("--rules").arg(dir);
     cmd
 }
 
 #[test]
 fn a_permitted_command_exits_zero() {
-    xudo(&rules_dir("bin-allow"))
-        .args([
-            "explain",
-            "--",
-            "/usr/bin/systemctl",
-            "restart",
-            "nginx.service",
-        ])
-        .assert()
-        .success()
-        .stdout(contains("ALLOW").and(contains("xudo.svc.restart")));
+    let (code, out, err) = run(xudo(&rules_dir("bin-allow")).args([
+        "explain",
+        "--",
+        "/usr/bin/systemctl",
+        "restart",
+        "nginx.service",
+    ]));
+    assert_eq!(code, Some(0), "{err}");
+    assert!(
+        out.contains("ALLOW") && out.contains("xudo.svc.restart"),
+        "{out}"
+    );
 }
 
 #[test]
@@ -67,11 +79,15 @@ fn a_refused_command_exits_seventeen() {
     // 17, not 1: a shell must be able to tell a policy denial from a crash, and
     // the code sits above the signal range so it cannot be confused with a
     // killed child.
-    xudo(&rules_dir("bin-deny"))
-        .args(["explain", "--", "/usr/bin/systemctl", "restart", "nginx"])
-        .assert()
-        .code(17)
-        .stdout(contains("DENY"));
+    let (code, out, _) = run(xudo(&rules_dir("bin-deny")).args([
+        "explain",
+        "--",
+        "/usr/bin/systemctl",
+        "restart",
+        "nginx",
+    ]));
+    assert_eq!(code, Some(17));
+    assert!(out.contains("DENY"), "{out}");
 }
 
 #[test]
@@ -88,22 +104,22 @@ args = [{ name = "c", matcher = { literal = "-c" } }]
 "#,
     )
     .unwrap();
-    xudo(&dir)
-        .args(["explain", "--action", "xudo.oops", "--", "/bin/sh", "-c"])
-        .assert()
-        .code(17)
-        .stdout(contains("deny_listed").and(contains("do not retry")));
+    let (code, out, _) =
+        run(xudo(&dir).args(["explain", "--action", "xudo.oops", "--", "/bin/sh", "-c"]));
+    assert_eq!(code, Some(17));
+    assert!(
+        out.contains("deny_listed") && out.contains("do not retry"),
+        "{out}"
+    );
 }
 
 #[test]
 fn check_load_error_exits_twenty_one() {
     let dir = rules_dir("bin-unusable");
     std::fs::write(dir.join("20-broken.toml"), "[[action]\nid =").unwrap();
-    xudo(&dir)
-        .args(["check"])
-        .assert()
-        .code(21)
-        .stderr(contains("TOML parse error"));
+    let (code, _, err) = run(xudo(&dir).args(["check"]));
+    assert_eq!(code, Some(21));
+    assert!(err.contains("TOML parse error"), "{err}");
 }
 
 #[test]
@@ -131,15 +147,11 @@ fn the_json_envelope_is_parseable_from_a_pipe() {
 
 #[test]
 fn doctor_succeeds_and_states_that_nothing_is_executed() {
-    xudo(&rules_dir("bin-doctor"))
-        .args(["doctor"])
-        .assert()
-        .success()
-        .stdout(
-            contains("exec path    ")
-                .and(contains("0 trusted"))
-                .and(contains("not a")),
-        );
+    let (code, out, err) = run(xudo(&rules_dir("bin-doctor")).args(["doctor"]));
+    assert_eq!(code, Some(0), "{err}");
+    for want in ["exec path    ", "0 trusted", "not a"] {
+        assert!(out.contains(want), "{want}: {out}");
+    }
 }
 
 /// The `paths_to_root` check that reports on the caller's `PATH`.
@@ -203,15 +215,15 @@ fn doctor_without_a_path_says_it_could_not_look_rather_than_clean() {
 
 #[test]
 fn doctor_fix_prints_proposals_and_changes_nothing() {
-    xudo(&rules_dir("bin-doctor-fix"))
-        .args(["doctor", "--fix"])
-        .assert()
-        .success()
-        .stdout(
-            contains("other paths to root")
-                .and(contains("proposed fixes: xudo applies none of them"))
-                .and(contains("Nothing was changed.")),
-        );
+    let (code, out, err) = run(xudo(&rules_dir("bin-doctor-fix")).args(["doctor", "--fix"]));
+    assert_eq!(code, Some(0), "{err}");
+    for want in [
+        "other paths to root",
+        "proposed fixes: xudo applies none of them",
+        "Nothing was changed.",
+    ] {
+        assert!(out.contains(want), "{want}: {out}");
+    }
 }
 
 #[test]
@@ -222,30 +234,26 @@ fn check_succeeds_on_the_shipped_ruleset() {
         .join("..")
         .join("..")
         .join("rules");
-    Command::cargo_bin("xudo")
-        .unwrap()
-        .args(["--rules", shipped.to_str().unwrap(), "check"])
-        .assert()
-        .success()
-        .stdout(contains("ok:").and(contains("overlap").not()));
+    let (code, out, err) = run(Command::new(XUDO).arg("--rules").arg(&shipped).arg("check"));
+    assert_eq!(code, Some(0), "{err}");
+    assert!(out.contains("ok:") && !out.contains("overlap"), "{out}");
 }
 
 #[test]
 fn agentdoc_writes_a_block_a_harness_can_splice() {
-    xudo(&rules_dir("bin-agentdoc"))
-        .args(["agentdoc", "--format", "claude"])
-        .assert()
-        .success()
-        .stdout(contains("xudo:begin").and(contains("xudo:end")));
+    let (code, out, err) =
+        run(xudo(&rules_dir("bin-agentdoc")).args(["agentdoc", "--format", "claude"]));
+    assert_eq!(code, Some(0), "{err}");
+    assert!(
+        out.contains("xudo:begin") && out.contains("xudo:end"),
+        "{out}"
+    );
 }
 
 #[test]
 fn an_unknown_subcommand_fails_rather_than_defaulting_to_something() {
-    Command::cargo_bin("xudo")
-        .unwrap()
-        .arg("frobnicate")
-        .assert()
-        .failure();
+    let (code, _, _) = run(Command::new(XUDO).arg("frobnicate"));
+    assert!(code.is_some_and(|code| code != 0), "{code:?}");
 }
 
 #[test]
@@ -254,19 +262,14 @@ fn exec_with_no_broker_exits_nineteen() {
     if Path::new("/run/xudo/broker.sock").exists() {
         return;
     }
-    xudo(&rules_dir("bin-exec"))
-        .args(["exec", "--", "/usr/bin/true"])
-        .assert()
-        .code(19)
-        .stderr(contains("xudo doctor"));
+    let (code, _, err) = run(xudo(&rules_dir("bin-exec")).args(["exec", "--", "/usr/bin/true"]));
+    assert_eq!(code, Some(19));
+    assert!(err.contains("xudo doctor"), "{err}");
 }
 
 #[test]
 fn version_reports_the_beta_version_and_audit_status() {
-    Command::cargo_bin("xudo")
-        .unwrap()
-        .arg("--version")
-        .assert()
-        .success()
-        .stdout("xudo 0.1.0-beta.3 (beta, not externally audited)\n");
+    let (code, out, _) = run(Command::new(XUDO).arg("--version"));
+    assert_eq!(code, Some(0));
+    assert_eq!(out, "xudo 0.1.0-beta.3 (beta, not externally audited)\n");
 }
