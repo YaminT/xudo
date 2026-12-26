@@ -709,6 +709,17 @@ fn setup_command(
         );
         return ExitCode::Unusable;
     }
+    if args
+        .account
+        .as_deref()
+        .is_some_and(|account| crate::setup::same_account(platform.host, &args.user, account))
+    {
+        let _ = writeln!(
+            err,
+            "xudo: setup refused: --user and --account resolve to the same account; nothing was changed"
+        );
+        return ExitCode::Unusable;
+    }
     if let Err(reason) = crate::setup::validate_user(platform.host, installer, &args.user) {
         let _ = writeln!(err, "xudo: setup refused: {reason}; nothing was changed");
         return ExitCode::Unusable;
@@ -6695,6 +6706,81 @@ expect = "deny"
         assert!(err.contains("registered harness account alice"), "{err}");
         assert!(installer.plans.borrow().is_empty());
         assert!(installer.added_users.borrow().is_empty());
+    }
+
+    #[test]
+    fn setup_refuses_when_the_user_is_the_account_it_enrols() {
+        let installer = ScriptedInstaller::answering(vec![]);
+        let mut args = setup_args(false);
+        args.enrol = Some("codex".to_owned());
+        args.account = Some("alice".to_owned());
+        args.reviewer = Some("reviewer".to_owned());
+        args.argv = vec!["/usr/bin/true".to_owned()];
+
+        let (code, out, err) = run_setup_fixture(&args, &installer, &setup_host());
+
+        assert_eq!(code, ExitCode::Unusable);
+        assert_eq!(out, "");
+        assert!(err.contains("resolve to the same account"), "{err}");
+        assert!(installer.plans.borrow().is_empty());
+        assert!(installer.added_users.borrow().is_empty());
+        assert!(installer.agent.asked.borrow().is_empty());
+    }
+
+    #[test]
+    fn setup_refuses_passwd_aliases_before_any_installer_call() {
+        let installer = ScriptedInstaller::answering(vec![]);
+        let mut args = setup_args(false);
+        args.user = "alice".to_owned();
+        args.enrol = Some("codex".to_owned());
+        args.account = Some("alice-alias".to_owned());
+        args.reviewer = Some("reviewer".to_owned());
+        args.argv = vec!["/usr/bin/true".to_owned()];
+        let host = setup_host().file(
+            "/etc/passwd",
+            0,
+            0,
+            0o644,
+            b"root:x:0:0::/root:/bin/sh\nalice:x:1000:1000::/home/alice:/bin/sh\nalice-alias:x:1000:1000::/home/alice:/bin/sh\n",
+        );
+
+        let (code, out, err) = run_setup_fixture(&args, &installer, &host);
+
+        assert_eq!(code, ExitCode::Unusable);
+        assert_eq!(out, "");
+        assert!(err.contains("resolve to the same account"), "{err}");
+        assert!(installer.plans.borrow().is_empty());
+        assert!(installer.added_users.borrow().is_empty());
+        assert!(installer.agent.asked.borrow().is_empty());
+    }
+
+    #[test]
+    fn setup_checks_account_aliases_against_passwd_before_other_work() {
+        let installer = ScriptedInstaller::answering(vec![]);
+        let mut args = setup_args(false);
+        args.enrol = Some("codex".to_owned());
+        args.account = Some("missing".to_owned());
+        args.reviewer = Some("reviewer".to_owned());
+        args.argv = vec!["/usr/bin/true".to_owned()];
+        let (code, out, err) = run_setup_fixture(&args, &installer, &setup_host());
+        assert_eq!(code, ExitCode::Unusable);
+        assert_eq!(out, "");
+        assert!(
+            err.contains("cannot verify registered harness accounts"),
+            "{err}"
+        );
+
+        let absent = MemoryHost::new(Caller {
+            uid: 1000,
+            gid: 1000,
+            groups: Lookup::Found(vec![]),
+        })
+        .dir("/", 0, 0, 0o755)
+        .dir("/etc", 0, 0, 0o755);
+        let (code, out, err) = run_setup_fixture(&args, &installer, &absent);
+        assert_eq!(code, ExitCode::Unusable);
+        assert_eq!(out, "");
+        assert!(err.contains("/etc/passwd is missing"), "{err}");
     }
 
     #[test]

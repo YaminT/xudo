@@ -6,6 +6,43 @@ use xudo_backend::paths_to_root::{HostView, Lookup};
 use xudo_policy::valid_account_name;
 use xudo_sys::Installer;
 
+/// Whether two passwd spellings resolve to the same numeric account.
+/// Ambiguous or malformed records are left to `validate_user` and enrol's
+/// own fail-closed account checks; an exact spelling is always a collision.
+pub(crate) fn same_account(host: &dyn HostView, user: &str, account: &str) -> bool {
+    if user == account {
+        return true;
+    }
+    let Lookup::Found(bytes) = host.read(Path::new("/etc/passwd")) else {
+        return false;
+    };
+    matches!(
+        (unique_passwd_uid(&bytes, user), unique_passwd_uid(&bytes, account)),
+        (Some(a), Some(b)) if a == b
+    )
+}
+
+fn unique_passwd_uid(bytes: &[u8], name: &str) -> Option<u32> {
+    let rows: Vec<_> = bytes
+        .split(|byte| *byte == b'\n')
+        .filter_map(|line| std::str::from_utf8(line).ok())
+        .filter_map(|line| {
+            let (row_name, rest) = line.split_once(':')?;
+            let (_password, rest) = rest.split_once(':')?;
+            let (uid, _rest) = rest.split_once(':')?;
+            if row_name == name {
+                uid.parse::<u32>().ok()
+            } else {
+                None
+            }
+        })
+        .collect();
+    match rows.as_slice() {
+        [uid] => Some(*uid),
+        _ => None,
+    }
+}
+
 /// Refuses unsafe or unknown targets before an executor can be called.
 pub(crate) fn validate_user(
     host: &dyn HostView,
@@ -74,7 +111,7 @@ fn registered_harness(user: &str, accounts: &[&str]) -> bool {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-    use super::{registered_harness, validate_user};
+    use super::{registered_harness, same_account, validate_user};
     use xudo_backend::paths_to_root::{Caller, Lookup, MemoryHost};
     use xudo_sys::RefusingInstaller;
 
@@ -146,6 +183,30 @@ mod tests {
                 .unwrap_err()
                 .contains("invalid uid")
         );
+    }
+
+    #[test]
+    fn setup_account_collision_check_handles_missing_or_unresolved_names() {
+        let absent = MemoryHost::new(Caller {
+            uid: 1000,
+            gid: 1000,
+            groups: Lookup::Found(vec![]),
+        })
+        .dir("/", 0, 0, 0o755)
+        .dir("/etc", 0, 0, 0o755);
+        assert!(!same_account(&absent, "alice", "agent"));
+
+        let machine = host(b"alice:x:1000:1000::/home/alice:/bin/sh\n");
+        assert!(!same_account(&machine, "unknown", "alice"));
+
+        let distinct = host(
+            b"alice:x:1000:1000::/home/alice:/bin/sh\nagent:x:1001:1001::/home/agent:/bin/sh\n",
+        );
+        assert!(!same_account(&distinct, "alice", "agent"));
+
+        assert!(!same_account(&host(b"alice\n"), "alice", "agent"));
+        assert!(!same_account(&host(b"alice:x\n"), "alice", "agent"));
+        assert!(!same_account(&host(b"alice:x:1000\n"), "alice", "agent"));
     }
 
     #[test]
