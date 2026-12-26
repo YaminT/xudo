@@ -962,3 +962,33 @@ fn the_pattern_check_catches_both_spellings() {
         ".PP\nThere is no\n.B pattern\nmatcher.\n"
     ));
 }
+
+#[test]
+fn xudo_docs_never_pipe_an_installer_into_a_shell() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let pages = ["README.md", "howiwork.md", "docs/man/xudo.1"];
+    for page in pages {
+        let text = fs::read_to_string(root.join(page)).unwrap();
+        let lines: Vec<_> = text.lines().collect();
+        for (index, line) in lines.iter().enumerate() {
+            let pipes_to_shell = line.contains("| sh") || line.contains("| bash");
+            if pipes_to_shell {
+                let from = index.saturating_sub(2);
+                let to = index.saturating_add(3).min(lines.len());
+                let context = lines
+                    .iter()
+                    .skip(from)
+                    .take(to.saturating_sub(from))
+                    .copied()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .to_ascii_lowercase();
+                assert!(
+                    !context.contains("xudo"),
+                    "{page}:{} suggests piping xudo into a shell",
+                    index + 1
+                );
+            }
+        }
+    }
+}

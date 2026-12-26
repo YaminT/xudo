@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd "$(dirname "$0")/../.." && pwd)
+script=$root/packaging/install/xudo-install.sh
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+arch=$(uname -m)
+case $arch in x86_64) arch=amd64 ;; aarch64|arm64) arch=arm64 ;; *) echo "unsupported test arch $arch" >&2; exit 1 ;; esac
+deb=xudo_0.1.0.beta.2_${arch}.deb
+setup() {
+    rm -rf "$tmp/case"
+    mkdir -p "$tmp/case/bin" "$tmp/case/assets"
+    printf 'published beta.2 package\n' >"$tmp/case/assets/$deb"
+    printf 'deb bundle\n' >"$tmp/case/assets/$deb.cosign.bundle"
+    printf 'sums bundle\n' >"$tmp/case/assets/SHA256SUMS.cosign.bundle"
+    (cd "$tmp/case/assets" && sha256sum "$deb" >SHA256SUMS)
+    cat >"$tmp/case/bin/curl" <<'CURL'
+#!/usr/bin/env bash
+set -eu
+while (($#)); do
+    case $1 in
+        --output) dest=$2; shift 2 ;;
+        --retry|--connect-timeout) shift 2 ;;
+        --*) shift ;;
+        *) url=$1; shift ;;
+    esac
+done
+cp "$FIXTURE_DIR/$(basename "$url")" "$dest"
+CURL
+    cat >"$tmp/case/bin/cosign" <<'COSIGN'
+#!/usr/bin/env bash
+set -eu
+echo "verify $*" >>"$VERIFY_LOG"
+[[ ${COSIGN_FAIL:-} != 1 ]]
+COSIGN
+    cat >"$tmp/case/bin/sudo" <<'SUDO'
+#!/usr/bin/env bash
+set -eu
+echo "apt $*" >>"$VERIFY_LOG"
+SUDO
+    chmod +x "$tmp/case/bin/"*
+    export FIXTURE_DIR="$tmp/case/assets" VERIFY_LOG="$tmp/case/log"
+    export PATH="$tmp/case/bin:/usr/bin:/bin"
+    unset COSIGN_FAIL || true
+}
+run() { "$script" --tag v0.1.0-beta.2 >"$tmp/case/out" 2>&1; }
+refuses_before_apt() {
+    if run; then echo 'FAIL: expected refusal' >&2; return 1; fi
+    [[ ! -e $VERIFY_LOG ]] || ! grep -q '^apt ' "$VERIFY_LOG"
+}
+pass() { printf 'PASS: %s\n' "$1"; }
+setup
+printf 'tampered package\n' >"$tmp/case/assets/$deb"
+if refuses_before_apt; then pass a_tampered_deb_is_refused_before_apt_runs; else exit 1; fi
+setup
+export COSIGN_FAIL=1
+if refuses_before_apt; then pass a_bundle_from_another_identity_is_refused; else exit 1; fi
+setup
+printf '%s  other-package.deb\n' "$(sha256sum "$tmp/case/assets/$deb" | cut -d ' ' -f1)" >"$tmp/case/assets/SHA256SUMS"
+if refuses_before_apt; then pass a_sums_line_for_another_file_does_not_satisfy; else exit 1; fi
+setup
+rm "$tmp/case/bin/cosign"
+if refuses_before_apt && grep -q 'verify cosign itself first' "$tmp/case/out"; then pass missing_cosign_refuses; else exit 1; fi
+setup
+if "$script" >"$tmp/case/out" 2>&1; then echo 'FAIL: no_tag_refuses' >&2; exit 1; fi
+if grep -q 'no release was selected' "$tmp/case/out" && [[ ! -e $VERIFY_LOG ]]; then pass no_tag_refuses; else exit 1; fi
+setup
+if run; then
+    verifications=$(grep -c '^verify ' "$VERIFY_LOG")
+    if [[ $verifications -eq 2 ]] && [[ $(grep -c '^apt ' "$VERIFY_LOG") -eq 1 ]]; then
+        pass the_script_runs_apt_only_after_both_verifications
+    else
+        echo 'FAIL: apt ordering or verification count' >&2; exit 1
+    fi
+else
+    cat "$tmp/case/out" >&2
+    exit 1
+fi

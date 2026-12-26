@@ -397,6 +397,15 @@ size:
 upgrade-from-published: deb
     ci/deb/upgrade-published.sh --new-deb "$(ls target/deb/xudo_*.deb)" --expect-upgrade-msg 'passwordless agent path is off'
 
+# The locally changed installer verifies the real published beta.2 with cosign
+# and installs it in Debian 13 and Ubuntu 26.04, then proves Ubuntu 24.04's
+# missing-cosign refusal. Shell fixtures cover tampering and ordering first.
+# Needs Docker and network; intentionally outside `verify`.
+install-script-test:
+    shellcheck packaging/install/xudo-install.sh ci/install-script/test.sh ci/install-script/published.sh
+    ci/install-script/test.sh
+    ci/install-script/published.sh
+
 # The same package with systemd as PID 1: the socket really starts, the
 # postinst probe runs, a group member types a password on a pty, the audit
 # trail is checked, and remove stops the socket. Needs Docker.
@@ -438,7 +447,7 @@ setup: install-hooks
 # a job in .github/workflows/ci.yml runs is here or in `verify`, except the two
 # fuzz recipes, which need nightly; `crates/xudo-tests/tests/ci_lanes.rs` fails
 # the build when one is missing.
-ci: verify check-linux miri units verb-tables differential root-test install-root deb-test sbom-check systemd-test upgrade-from-published telemetry repro
+ci: verify check-linux miri units verb-tables differential root-test install-root deb-test sbom-check systemd-test upgrade-from-published install-script-test telemetry repro
 
 clean:
     cargo clean

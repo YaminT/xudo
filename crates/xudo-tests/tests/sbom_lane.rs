@@ -124,14 +124,15 @@ fn the_release_signs_and_publishes_the_sbom() {
         release.contains("just sbom "),
         "the sbom job generates the SBOM"
     );
-    assert!(release.contains("sha256sum -- *.deb *.cdx.json > SHA256SUMS"));
-    assert!(release.contains("for file in *.deb *.cdx.json SHA256SUMS;"));
+    assert!(release.contains("sha256sum -- *.deb *.cdx.json xudo-install.sh > SHA256SUMS"));
+    assert!(release.contains("for file in *.deb *.cdx.json xudo-install.sh SHA256SUMS;"));
     assert!(release.contains("cosign sign-blob --yes --bundle"));
     let create = release
         .lines()
         .find(|l| l.contains("gh release create"))
         .unwrap();
     assert!(create.contains("./*.cdx.json"), "{create}");
+    assert!(create.contains("./xudo-install.sh"), "{create}");
     // The bundle for the SBOM is published by the existing glob.
     assert!(create.contains("./*.cosign.bundle"), "{create}");
     // Only the sign job may mint an OIDC token.
