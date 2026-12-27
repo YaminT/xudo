@@ -219,10 +219,9 @@ The supported package targets are Debian 13, Ubuntu 24.04 LTS, and Ubuntu
 26.04 LTS, on amd64 and arm64. The service broker uses systemd and journald.
 Other distributions and releases are not supported.
 
-Download the `.deb`, `SHA256SUMS`, and its `.cosign.bundle` from the matching
-GitHub Release, or download `xudo-install.sh` and its `.cosign.bundle` as files.
-Verify the script with the tag's pinned release workflow identity, then run
-`bash ./xudo-install.sh --tag <tag>`. The script requires an explicit tag,
+Download `xudo-install.sh`, `SHA256SUMS`, and `SHA256SUMS.cosign.bundle` from
+the matching GitHub Release. Verify the signed checksums and the installer's
+checksum entry before running `bash ./xudo-install.sh --tag <tag>`. The script requires an explicit tag,
 checks the exact host-architecture package against `SHA256SUMS`, verifies both
 the sums and package bundles, and only then asks sudo to install the package.
 It stops if `cosign` is missing; Ubuntu 24.04 users must first install and
@@ -231,10 +230,10 @@ GitHub renders `~` as `.` in Debian package filenames, while `SHA256SUMS`
 keeps the `~`; the script handles that spelling when checking the exact asset.
 
 ```sh
-cosign verify-blob --bundle xudo-install.sh.cosign.bundle \
+curl -fL --remote-name-all https://github.com/YaminT/xudo/releases/download/<tag>/xudo-install.sh https://github.com/YaminT/xudo/releases/download/<tag>/SHA256SUMS https://github.com/YaminT/xudo/releases/download/<tag>/SHA256SUMS.cosign.bundle
+cosign verify-blob --bundle SHA256SUMS.cosign.bundle \
   --certificate-identity https://github.com/YaminT/xudo/.github/workflows/release.yml@refs/tags/<tag> \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com xudo-install.sh
-bash ./xudo-install.sh --tag <tag>
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS && grep -F '  xudo-install.sh' SHA256SUMS | sha256sum --check && bash ./xudo-install.sh --tag <tag>
 ```
 
 Replace `<tag>` with the selected Git tag. For setup, run
