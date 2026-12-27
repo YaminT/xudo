@@ -111,6 +111,11 @@ fn stale_privileged_rust_doc_claim(text: &str) -> bool {
         .any(|claim| docs.contains(claim))
 }
 
+fn claims_apt_install(text: &str) -> bool {
+    let flat = flatten_claim(text).replace("apt-get", "apt get");
+    flat.contains("apt install xudo") || flat.contains("apt get install xudo")
+}
+
 fn rust_files(directory: &Path, found: &mut Vec<String>) {
     for entry in fs::read_dir(directory).unwrap() {
         let path = entry.unwrap().path();
@@ -161,6 +166,44 @@ fn public_docs_do_not_claim_built_checks_or_features_are_absent() {
         .collect();
 
     assert!(stale.is_empty(), "stale public status claims in: {stale:?}");
+}
+
+#[test]
+fn tracked_docs_do_not_claim_apt_install_from_a_repository_works() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = vec![
+        "README.md".to_owned(),
+        "howiwork.md".to_owned(),
+        "SECURITY.md".to_owned(),
+        "CHANGELOG.md".to_owned(),
+        "packaging/apt/README.md".to_owned(),
+    ];
+    markdown_and_html_files(&root.join("site"), &mut files);
+    let stale: Vec<_> = files
+        .iter()
+        .filter_map(|file| {
+            let path = root.join(file);
+            let text = fs::read_to_string(&path).unwrap();
+            claims_apt_install(&text).then(|| file.clone())
+        })
+        .collect();
+    assert!(
+        stale.is_empty(),
+        "tracked docs claim apt install xudo in: {stale:?}"
+    );
+}
+
+#[test]
+fn the_apt_install_claim_check_catches_a_repository_instruction() {
+    assert!(claims_apt_install(
+        "Install with `apt install xudo` from our repository."
+    ));
+    assert!(claims_apt_install(
+        "Use `apt-get install xudo` once the repository is configured."
+    ));
+    assert!(!claims_apt_install(
+        "Publishing a repository is not configured and nothing is published."
+    ));
 }
 
 #[test]

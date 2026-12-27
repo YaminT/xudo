@@ -311,6 +311,22 @@ jobs:
       - name: Package matches the rebuild on another runner
         run: ci/repro/compare.sh "$RUNNER_TEMP/repro/repro-sha256.txt" target/deb/xudo_*.deb
 
+  # Repository generation, signing, install and tamper refusal are all tested
+  # inside Debian 13. The repository and throwaway key are never published.
+  apt-repo:
+    name: signed apt repository build lane
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        with:
+          tool: just@1.59.0,cargo-auditable@0.7.7
+          fallback: none
+      - name: Build and verify the throwaway signed repository
+        run: just apt-repo-test
+
   # The PUBLISHED beta.2 package, checksum and cosign signature verified,
   # upgraded to the package built from this commit under systemd as PID 1, then
   # removed and purged. Needs the network: it fails, never skips, without it.
