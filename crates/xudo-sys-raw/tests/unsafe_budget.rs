@@ -371,7 +371,7 @@ fn no_unsafe_appears_outside_raw_anywhere_in_the_workspace() {
 }
 
 /// The budget as last reviewed, and the calls it pays for. Raised from 7 to 8
-/// for `rt_sigaction(SIGPIPE, SIG_DFL)` (beta.3): the gate starts a granted
+/// for `rt_sigaction(SIGPIPE, SIG_DFL)` (the previous release): the gate starts a granted
 /// program with `SIGPIPE` at its default instead of the ignored disposition
 /// Rust's runtime leaves behind. Editing the number in `sys.rs` alone fails
 /// below, so a raise is a change to this file too, where review sees it.

@@ -1,6 +1,6 @@
 # howiwork.md — the source of truth
 
-This file describes the product that ships in xudo `0.1.0-beta.3`. The README,
+This file describes the product that ships in xudo `0.1.0-beta.4`. The README,
 site, man pages, and generated harness instructions derive from it. Keep their
 claims consistent with this file and with the implementation.
 
@@ -157,7 +157,9 @@ There are three outcomes:
 
 Human requests that match ordinary allow rules use the password-authenticated
 gate. The optional `xudo watch` flow, off by default, adds a watch approval
-where policy requires one; the passwordless harness path never depends on it.
+where policy requires one. The typed `remove-path` harness grant is withheld
+while this setting is on; the gate relies on that policy check for this
+operation.
 A process of the requester's own uid can open a pty in a new session and
 answer a watch prompt, so a watch approval is not proof of a human; the
 password at `-auth` still applies.
@@ -172,6 +174,9 @@ the same verified-harness and optional passwordless gates. The shipped example
 is `rules/examples/50-remove-path.toml.example`. A harness `remove-path` rule
 must set `owners` or it fails to load; the any-non-root default is not accepted.
 `ask-human` is not a supported operation outcome and fails to load.
+When `confirm_human_path` is enabled, a `remove-path` harness grant is withheld
+and stays on the password path. The gate does not repeat this setting check for
+`remove-path`, so the policy coupling is required.
 
 ## Rule packs
 
@@ -219,10 +224,9 @@ The supported package targets are Debian 13, Ubuntu 24.04 LTS, and Ubuntu
 26.04 LTS, on amd64 and arm64. The service broker uses systemd and journald.
 Other distributions and releases are not supported.
 
-Download the `.deb`, `SHA256SUMS`, and its `.cosign.bundle` from the matching
-GitHub Release, or download `xudo-install.sh` and its `.cosign.bundle` as files.
-Verify the script with the tag's pinned release workflow identity, then run
-`bash ./xudo-install.sh --tag <tag>`. The script requires an explicit tag,
+Download `xudo-install.sh`, `SHA256SUMS`, and `SHA256SUMS.cosign.bundle` from
+the matching GitHub Release. Verify the signed checksums and the installer's
+checksum entry before running `bash ./xudo-install.sh --tag <tag>`. The script requires an explicit tag,
 checks the exact host-architecture package against `SHA256SUMS`, verifies both
 the sums and package bundles, and only then asks sudo to install the package.
 It stops if `cosign` is missing; Ubuntu 24.04 users must first install and
@@ -231,10 +235,10 @@ GitHub renders `~` as `.` in Debian package filenames, while `SHA256SUMS`
 keeps the `~`; the script handles that spelling when checking the exact asset.
 
 ```sh
-cosign verify-blob --bundle xudo-install.sh.cosign.bundle \
+curl -fL --remote-name-all https://github.com/YaminT/xudo/releases/download/<tag>/xudo-install.sh https://github.com/YaminT/xudo/releases/download/<tag>/SHA256SUMS https://github.com/YaminT/xudo/releases/download/<tag>/SHA256SUMS.cosign.bundle
+cosign verify-blob --bundle SHA256SUMS.cosign.bundle \
   --certificate-identity https://github.com/YaminT/xudo/.github/workflows/release.yml@refs/tags/<tag> \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com xudo-install.sh
-bash ./xudo-install.sh --tag <tag>
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS && grep -F '  xudo-install.sh' SHA256SUMS | sha256sum --check && bash ./xudo-install.sh --tag <tag>
 ```
 
 Replace `<tag>` with the selected Git tag. For setup, run

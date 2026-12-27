@@ -49,7 +49,8 @@ cleanup() {
     rm -rf -- "$work"
     if [[ -n $stage ]]; then sudo rm -rf -- "$stage"; fi
 }
-trap cleanup EXIT HUP INT TERM
+trap cleanup EXIT
+trap 'exit 130' HUP INT TERM
 
 download() {
     local name=$1

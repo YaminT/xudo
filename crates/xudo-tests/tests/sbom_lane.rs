@@ -157,9 +157,18 @@ fn the_installer_is_covered_by_the_signed_checksum_asset_count() {
     assert!(release.contains("arch: amd64") && release.contains("arch: arm64"));
     assert!(release.contains("xudo-install.sh > SHA256SUMS"));
     assert!(!release.contains("xudo-install.sh.cosign.bundle"));
-    let readme = read("README.md");
-    assert!(readme.contains("SHA256SUMS.cosign.bundle"));
-    assert!(readme.contains("grep -F '  xudo-install.sh' SHA256SUMS | sha256sum --check"));
+    for path in ["README.md", "howiwork.md"] {
+        let docs = read(path);
+        assert!(docs.contains("SHA256SUMS.cosign.bundle"), "{path}");
+        assert!(
+            docs.contains("grep -F '  xudo-install.sh' SHA256SUMS | sha256sum --check"),
+            "{path}"
+        );
+        assert!(
+            !docs.contains("xudo-install.sh.cosign.bundle"),
+            "{path} names a bundle outside release.yml's signed assets"
+        );
+    }
 }
 
 #[test]

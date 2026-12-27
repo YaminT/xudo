@@ -924,9 +924,13 @@ fn proceed(
         settings,
         password_confirms: mode == GateMode::Auth,
         mode,
-        caller_is_agent_account: is_agent_account(&loaded.rules, passwd, live_uid, &|| {
-            host.agent_group()
-        }),
+        caller_is_agent_account: is_agent_account(
+            &loaded.rules,
+            loaded.passwd_fault.is_some(),
+            passwd,
+            live_uid,
+            &|| host.agent_group(),
+        ),
         caller_is_service_harness: is_service_harness(
             &loaded.rules.harnesses,
             &caller.facts.classification,
@@ -5735,6 +5739,23 @@ outcome = "allow"
     }
 
     #[test]
+    fn auth_refuses_an_enrolled_account_when_its_passwd_line_faults() {
+        // A malformed passwd uid hides the enrolled account from the name
+        // lookup. The trusted group fallback must still keep it off -auth.
+        let mut request = ours();
+        request.attested_class = crate::request::AttestedClass::Human;
+        let spool = Rc::new(holding(&[(NONCE_A, request)]));
+        let mut host = FakeHost::new(&spool);
+        host.agent_has_the_callers_uid();
+        let policy = host.policy.as_mut().unwrap();
+        policy.passwd = "agent:x:not-a-uid:1000:agent:/home/agent:/bin/sh\n".to_owned();
+        policy.passwd_fault = Some("1 unusable line".to_owned());
+        let exit = run(&mut host, &auth());
+        assert_refused_with(&host, &spool, &exit, "gate_mode_agent_without_approval");
+        assert_eq!(host.group_asked.get(), 1);
+    }
+
+    #[test]
     fn auth_refuses_everyone_but_root_while_registry_and_group_both_fault() {
         let mut request = ours();
         request.attested_class = crate::request::AttestedClass::Human;
@@ -5844,21 +5865,21 @@ outcome = "allow"
 
 /// Whether `uid` is the account of a registered service harness.
 ///
-/// While the registry faults its entries are gone, and an empty registry
-/// would name no account, so every refusal kept for an agent's account would
-/// lapse for every account at once. Then the `xudo-agent` group answers
-/// instead (`group` reads it): every non-root member, and every non-root
-/// caller if the group cannot be read, is an agent's account. A human outside
-/// the group keeps the password path; root is never an agent's account.
+/// A registry fault empties its entries, and a passwd fault can hide an
+/// enrolled account's uid. Either makes the `xudo-agent` group the fallback
+/// (`group` reads it): every non-root member, and every non-root caller if the
+/// group cannot be read, is an agent's account. A human outside the group
+/// keeps the password path; root is never an agent's account.
 fn is_agent_account(
     rules: &xudo_policy::LoadedRuleSet,
+    passwd_faulted: bool,
     passwd: &str,
     uid: Option<u32>,
     group: &dyn Fn() -> Option<Vec<u8>>,
 ) -> bool {
-    if rules.registry_fault.is_some() {
-        return uid != Some(0)
-            && crate::policy::agent_group_member(uid, passwd, group().as_deref());
+    if rules.registry_fault.is_some() || passwd_faulted {
+        let group_member = crate::policy::agent_group_member(uid, passwd, group().as_deref());
+        return uid != Some(0) && (passwd_faulted || group_member);
     }
     let Some(uid) = uid else {
         return false;
@@ -5929,11 +5950,23 @@ mod agent_account_tests {
             asked.set(true);
             None
         };
-        assert!(is_agent_account(&rules, PASSWD, Some(1000), &unread));
-        assert!(!is_agent_account(&rules, PASSWD, Some(1001), &unread));
-        assert!(!is_agent_account(&rules, PASSWD, None, &unread));
+        assert!(is_agent_account(&rules, false, PASSWD, Some(1000), &unread));
+        assert!(!is_agent_account(
+            &rules,
+            false,
+            PASSWD,
+            Some(1001),
+            &unread
+        ));
+        assert!(!is_agent_account(&rules, false, PASSWD, None, &unread));
         let empty = ruleset(xudo_policy::HarnessRegistry::empty());
-        assert!(!is_agent_account(&empty, PASSWD, Some(1000), &unread));
+        assert!(!is_agent_account(
+            &empty,
+            false,
+            PASSWD,
+            Some(1000),
+            &unread
+        ));
         assert!(!asked.get());
         assert_eq!(unread(), None);
     }
@@ -5943,14 +5976,16 @@ mod agent_account_tests {
         let mut rules = ruleset(xudo_policy::HarnessRegistry::empty());
         rules.registry_fault = Some("broken".to_owned());
         let group = || Some(b"xudo-agent:x:990:agent,root\n".to_vec());
-        assert!(is_agent_account(&rules, PASSWD, Some(1000), &group));
-        assert!(!is_agent_account(&rules, PASSWD, Some(1001), &group));
+        assert!(is_agent_account(&rules, false, PASSWD, Some(1000), &group));
+        assert!(!is_agent_account(&rules, false, PASSWD, Some(1001), &group));
         // Root, even listed, and even with no group database, is never one.
         let root = "root:x:0:0::/root:/bin/sh\n";
-        assert!(!is_agent_account(&rules, root, Some(0), &group));
-        assert!(!is_agent_account(&rules, root, Some(0), &|| None));
+        assert!(!is_agent_account(&rules, false, root, Some(0), &group));
+        assert!(!is_agent_account(&rules, false, root, Some(0), &|| None));
         // With nothing to judge by, every other caller is one.
-        assert!(is_agent_account(&rules, PASSWD, Some(1001), &|| None));
-        assert!(is_agent_account(&rules, PASSWD, None, &group));
+        assert!(is_agent_account(&rules, false, PASSWD, Some(1001), &|| {
+            None
+        }));
+        assert!(is_agent_account(&rules, false, PASSWD, None, &group));
     }
 }

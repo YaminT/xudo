@@ -17,7 +17,7 @@
 //! caller's `SIGTSTP` to the gate: a gate stopped while it holds the audit log's
 //! lock stops every other writer, so the gate and the audit writer hold the
 //! catchable signals, and the gate lets them go again just before `execveat`.
-//! `rt_sigaction` came with the beta.3 review: Rust's runtime starts every
+//! `rt_sigaction` came with the previous release review: Rust's runtime starts every
 //! program with `SIGPIPE` ignored, an ignored disposition survives `execve`,
 //! and so every program the gate ran started with it ignored too, where a
 //! program started by a shell finds it at its default. The gate puts it back

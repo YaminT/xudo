@@ -3,7 +3,10 @@
 All notable changes to xudo are documented here. This project follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## Unreleased
+## 0.1.0-beta.4 - 2026-12-27
+
+0.1.0-beta.3 was never tagged or published; its notes below apply to beta.4
+users.
 
 ### Breaking
 
@@ -91,6 +94,13 @@ All notable changes to xudo are documented here. This project follows
 
 ### Added
 
+- Audit-chain verification now accepts a supported schema-version range. The
+  shipped range is still only version 1, so verification behavior is
+  unchanged.
+- `deny.toml` bans crates that provide dynamic loading and code-plugin
+  mechanisms. xudo does not support code plugins.
+- `packaging/apt` now contains build tooling for signed apt repository
+  metadata. This is build-side tooling only; no apt repository was published.
 - `int-range` takes an optional `prefix`: a fixed string the argument starts
   with, followed by the integer. It is part of the ruleset generation; a range
   without one keeps its generation. `k=1=2` is refused
@@ -157,7 +167,7 @@ All notable changes to xudo are documented here. This project follows
 
 ### Upgrading
 
-- A `xudo` group made by an earlier package (beta.3 and before wrote no
+- A `xudo` group made by an earlier package (earlier beta releases wrote no
   marker) is kept by `apt purge`, which says so: purge cannot tell it from an
   operator's group. Delete it with `sudo groupdel xudo` once nothing uses it.
   `upgrade-from-published` asserts this for a host upgraded from beta.2.
