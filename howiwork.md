@@ -183,6 +183,11 @@ back with `sudo xudo rules add FILE --reviewed TOKEN`; the root side recomputes
 the review and refuses if anything changed. Packs are not downloaded or
 updated automatically. Removal uses the same preview and review token flow.
 
+## Extending xudo
+
+The extension seams are rule packs, the harness registry, and the supported
+audit schema range. Code plugins are not supported by design.
+
 ## G1 rate ledger, freeze, and audit limits
 
 The passwordless gate keeps a root-owned rate ledger keyed by account and
