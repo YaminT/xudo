@@ -9,7 +9,7 @@ case $arch in x86_64) arch=amd64 ;; aarch64|arm64) arch=arm64 ;; *) echo "unsupp
 deb=xudo_0.1.0.beta.2_${arch}.deb
 setup() {
     rm -rf "$tmp/case"
-    mkdir -p "$tmp/case/bin" "$tmp/case/assets"
+    mkdir -p "$tmp/case/bin" "$tmp/case/assets" "$tmp/case/work"
     printf 'published beta.2 package\n' >"$tmp/case/assets/$deb"
     printf 'deb bundle\n' >"$tmp/case/assets/$deb.cosign.bundle"
     printf 'sums bundle\n' >"$tmp/case/assets/SHA256SUMS.cosign.bundle"
@@ -25,6 +25,10 @@ while (($#)); do
         *) url=$1; shift ;;
     esac
 done
+if [[ ${BLOCK_CURL:-} == 1 ]]; then
+    : >"$CURL_STARTED"
+    while :; do sleep 1; done
+fi
 cp "$FIXTURE_DIR/$(basename "$url")" "$dest"
 CURL
     cat >"$tmp/case/bin/cosign" <<'COSIGN'
@@ -48,6 +52,7 @@ COSIGN
     cat >"$tmp/case/bin/sudo" <<'SUDO'
 #!/usr/bin/env bash
 set -eu
+printf 'sudo %s\n' "$*" >>"$VERIFY_LOG"
 case ${1:-} in
     mktemp)
         mkdir -p "$STAGE_PARENT"
@@ -85,6 +90,7 @@ SUDO
     export FIXTURE_DIR="$tmp/case/assets" VERIFY_LOG="$tmp/case/log"
     export STAGE_PARENT="$tmp/case" APT_DIGEST="$tmp/case/apt-digest"
     export SOURCE_PATH_LOG="$tmp/case/source-path"
+    export TMPDIR="$tmp/case/work" CURL_STARTED="$tmp/case/curl-started"
     export PATH="$tmp/case/bin:/usr/bin:/bin"
     unset COSIGN_FAIL || true
 }
@@ -143,5 +149,33 @@ if run && [[ $(cat "$APT_DIGEST") == "$original_digest" ]]; then
 else
     cat "$tmp/case/out" >&2
     echo 'FAIL: apt did not receive the staged verified bytes' >&2
+    exit 1
+fi
+setup
+export BLOCK_CURL=1
+setsid "$script" --tag v0.1.0-beta.2 >"$tmp/case/out" 2>&1 &
+installer_pid=$!
+for _ in {1..100}; do
+    [[ -e $CURL_STARTED ]] && break
+    sleep 0.05
+done
+if [[ ! -e $CURL_STARTED ]]; then
+    echo 'FAIL: installer did not reach blocked download' >&2
+    kill -TERM -- "-$installer_pid" 2>/dev/null || true
+    wait "$installer_pid" 2>/dev/null || true
+    exit 1
+fi
+kill -TERM -- "-$installer_pid"
+set +e
+wait "$installer_pid"
+status=$?
+set -e
+if [[ $status -eq 130 ]] && [[ -z $(find "$TMPDIR" -mindepth 1 -maxdepth 1 -print -quit) ]] \
+    && [[ -z $(find "$STAGE_PARENT" -maxdepth 1 -name 'stage.*' -print -quit) ]] \
+    && ! grep -q '^sudo ' "$VERIFY_LOG"; then
+    pass a_sigterm_during_download_exits_130_and_cleans_up
+else
+    echo "FAIL: signal cleanup status=$status" >&2
+    find "$TMPDIR" "$STAGE_PARENT" -maxdepth 2 -print >&2
     exit 1
 fi

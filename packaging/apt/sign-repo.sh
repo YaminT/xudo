@@ -34,8 +34,8 @@ if ! gpg --batch --with-colons --list-secret-keys "$key_id" 2>/dev/null | awk -F
     exit 1
 fi
 
-gpg --batch --yes --local-user "$key_id" --clearsign \
+gpg --batch --yes --local-user "${key_id}!" --clearsign \
     --output "$repo/dists/stable/InRelease" "$repo/dists/stable/Release"
-gpg --batch --yes --local-user "$key_id" --armor --detach-sign \
+gpg --batch --yes --local-user "${key_id}!" --armor --detach-sign \
     --output "$repo/dists/stable/Release.gpg" "$repo/dists/stable/Release"
 chmod 0644 "$repo/dists/stable/InRelease" "$repo/dists/stable/Release.gpg"

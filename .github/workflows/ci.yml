@@ -1,5 +1,8 @@
 name: ci
 
+permissions:
+  contents: read
+
 # The gate. `just verify` locally runs the same commands, so a local pass and a
 # CI failure is a bug in the justfile, not in CI.
 on:
@@ -319,6 +322,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
         with:
