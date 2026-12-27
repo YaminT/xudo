@@ -157,7 +157,9 @@ There are three outcomes:
 
 Human requests that match ordinary allow rules use the password-authenticated
 gate. The optional `xudo watch` flow, off by default, adds a watch approval
-where policy requires one; the passwordless harness path never depends on it.
+where policy requires one. The typed `remove-path` harness grant is withheld
+while this setting is on; the gate relies on that policy check for this
+operation.
 A process of the requester's own uid can open a pty in a new session and
 answer a watch prompt, so a watch approval is not proof of a human; the
 password at `-auth` still applies.
@@ -172,6 +174,9 @@ the same verified-harness and optional passwordless gates. The shipped example
 is `rules/examples/50-remove-path.toml.example`. A harness `remove-path` rule
 must set `owners` or it fails to load; the any-non-root default is not accepted.
 `ask-human` is not a supported operation outcome and fails to load.
+When `confirm_human_path` is enabled, a `remove-path` harness grant is withheld
+and stays on the password path. The gate does not repeat this setting check for
+`remove-path`, so the policy coupling is required.
 
 ## Rule packs
 

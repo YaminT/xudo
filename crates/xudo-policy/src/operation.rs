@@ -347,10 +347,12 @@ pub fn select<'a>(
 /// before a rule is consulted.
 ///
 /// The grant names a harness only for an enrolled agent the rule lists with
-/// `outcome = "allow"`, and never while `confirm_human_path` is on: that
-/// setting asks a watcher for every typed operation, which is a confirmation
-/// a harness cannot give, so the run stays on the password path (the same as
-/// `confirm = "always"`, which cancels an action's grant).
+/// `outcome = "allow"`, but only while `confirm_human_path` is off. When the
+/// setting is on, this grant is withheld and the operation stays on the
+/// password path. The gate does not repeat this setting check for a
+/// remove-path grant, so this coupling is required. A stricter overlapping
+/// action still cancels a grant, just as `confirm = "always"` does for an
+/// action's grant.
 ///
 /// # Errors
 ///
@@ -1205,8 +1207,8 @@ max-entries = 4
 
     #[test]
     fn confirm_human_path_withholds_the_remove_path_grant() {
-        // The setting asks a watcher for every typed operation, which a
-        // harness cannot be: the run goes to the password path instead.
+        // The gate does not independently check this setting for
+        // remove-path, so policy withholds the grant.
         let settings = Settings {
             confirm_human_path: true,
             ..Settings::default()
