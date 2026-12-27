@@ -382,6 +382,11 @@ deb:
 deb-test: deb
     ci/deb/run.sh {{musl_triple}}
 
+# Exercise signed apt repository construction and install only in Debian 13.
+# The repository and its throwaway signing key exist only inside this lane.
+apt-repo-test: deb
+    ci/apt-repo/run.sh
+
 # Per-crate code size of the shipped binaries (an unstripped build in target/size),
 # to see where a size budget (packaging/deb/size-budget) is spent. A report, not a gate.
 size:
@@ -447,7 +452,7 @@ setup: install-hooks
 # a job in .github/workflows/ci.yml runs is here or in `verify`, except the two
 # fuzz recipes, which need nightly; `crates/xudo-tests/tests/ci_lanes.rs` fails
 # the build when one is missing.
-ci: verify check-linux miri units verb-tables differential root-test install-root deb-test sbom-check systemd-test upgrade-from-published install-script-test telemetry repro
+ci: verify check-linux miri units verb-tables differential root-test install-root deb-test apt-repo-test sbom-check systemd-test upgrade-from-published install-script-test telemetry repro
 
 clean:
     cargo clean
