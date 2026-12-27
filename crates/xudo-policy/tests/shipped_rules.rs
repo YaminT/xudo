@@ -1617,7 +1617,7 @@ fn a_dotted_or_plus_name_keeps_its_decision_through_the_shipped_rules() {
     // The apt-get reader counts a byte no package name has, and a qualifier
     // that is no plain architecture, as a match. Real names have neither, so
     // their decisions stay: every one installs through apt, and the protect
-    // rules match through apt-get only `g++`, as beta.3 documented.
+    // rules match through apt-get only `g++`, as the previous release documented.
     let rules = load_all();
     let protected = |exe: &str, name: &str| {
         !evaluate_deny_rules(

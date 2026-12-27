@@ -207,7 +207,7 @@ fn the_apt_install_claim_check_catches_a_repository_instruction() {
 }
 
 #[test]
-fn changelog_puts_unreleased_above_the_shipped_version() {
+fn changelog_starts_with_the_current_shipped_version() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let changelog = fs::read_to_string(root.join("CHANGELOG.md")).unwrap();
     let manifest = fs::read_to_string(root.join("Cargo.toml")).unwrap();
@@ -230,12 +230,16 @@ fn changelog_puts_unreleased_above_the_shipped_version() {
         .lines()
         .filter(|line| line.starts_with("## "))
         .collect();
-    assert_eq!(headings.first().copied(), Some("## Unreleased"));
+    assert_eq!(
+        headings.first().copied(),
+        Some("## 0.1.0-beta.4 - 2026-12-27")
+    );
+    assert_eq!(version, "0.1.0-beta.4");
     assert!(
         headings
             .get(1)
-            .is_some_and(|heading| heading.starts_with(&format!("## {version}"))),
-        "shipped section is not {version}: {headings:?}"
+            .is_some_and(|heading| heading.starts_with("## 0.1.0-beta.3 - 2026-11-30")),
+        "previous shipped section is not beta.3: {headings:?}"
     );
     // The beta.1 section stays as it was released: found by its heading, so
     // later sections above it do not move it.
@@ -247,8 +251,6 @@ fn changelog_puts_unreleased_above_the_shipped_version() {
         shipped.contains("M3 out-of-band confirmation"),
         "the shipped section changed: {shipped}"
     );
-    let unreleased = changelog.split("\n## ").nth(1).unwrap();
-    assert!(unreleased.starts_with("Unreleased"), "{unreleased}");
 }
 
 #[test]
@@ -554,7 +556,8 @@ fn public_docs_say_a_fuse_mount_can_stall_the_reviewed_pack_read() {
 
 #[test]
 fn security_md_says_a_killed_gate_can_stop_xudo_and_how_to_recover() {
-    // The residual after beta.3's signal hold: sudo turns a relayed SIGALRM
+    // The residual after the previous release's signal hold: sudo turns a
+    // relayed SIGALRM
     // into SIGKILL, which no process can hold, so a record can be cut. The
     // docs must say it fails closed, that xudo does not repair the tail on its
     // own (that would erase evidence of an edit), and how an operator keeps

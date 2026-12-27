@@ -271,5 +271,5 @@ fn exec_with_no_broker_exits_nineteen() {
 fn version_reports_the_beta_version_and_audit_status() {
     let (code, out, _) = run(Command::new(XUDO).arg("--version"));
     assert_eq!(code, Some(0));
-    assert_eq!(out, "xudo 0.1.0-beta.3 (beta, not externally audited)\n");
+    assert_eq!(out, "xudo 0.1.0-beta.4 (beta, not externally audited)\n");
 }

@@ -1733,7 +1733,7 @@ all = [{ any-arg = ["remove"] }, { any-deb-name = ["xudo"] }]
 
     #[test]
     fn a_pattern_rule_is_refused_with_a_migration_hint() {
-        // A beta.3 rule file that used `pattern` fails the whole file, by
+        // A previous-release rule file that used `pattern` fails the whole file, by
         // name, and says what to write instead.
         let text = "[[action]]\nid = \"x.old\"\ntier = \"diag-read\"\nexe = \"/usr/bin/host\"\nargs = [{ name = \"h\", matcher = { pattern = \"[a-z]+\\\\.internal\" } }]\n";
         let err = RuleSet::from_toml("50-old.toml", text)

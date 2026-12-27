@@ -982,7 +982,7 @@ fn real_injection_payloads_never_reach_the_child_environment() {
 ///
 /// Attack: a caller chooses the signal state a root program starts with.
 /// `sudo` hands the gate the caller's mask, and the gate (a Rust program)
-/// ignores `SIGPIPE` before `main`. Before beta.3 both reached the program:
+/// ignores `SIGPIPE` before `main`. Before the signal hold, both reached the program:
 /// a root `cat` that SIGTERM could not reach, and that kept writing after its
 /// reader was gone. The program reads its own `/proc/self/status`.
 #[test]

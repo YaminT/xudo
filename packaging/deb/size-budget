@@ -7,4 +7,4 @@
 #          same change that shrinks the package. Never raise it.
 # `ci/size/check.sh --final` (the release gate) enforces the lower of the two.
 amd64 2200000 1829800
-arm64 1900000 1607600
+arm64 1900000 1584460

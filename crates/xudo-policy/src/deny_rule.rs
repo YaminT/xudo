@@ -793,7 +793,7 @@ mod tests {
     fn a_shipped_package_name_keeps_its_decision() {
         // Real names with `.` or `+` read only package bytes, so the narrower
         // reader leaves them as they were: matched through apt-get only where
-        // beta.3 documented it (`g++`), never through apt.
+        // the previous release documented it (`g++`), never through apt.
         for name in [
             "libstdc++6",
             "python3.12",
