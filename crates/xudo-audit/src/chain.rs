@@ -5,8 +5,11 @@
 //! naming the position where the chain first stops matching rather than saying
 //! "invalid".
 
-use crate::record::{Record, Sequence};
+use crate::record::{RECORD_SCHEMA_VERSION, Record, Sequence};
 use crate::tail::{TailError, continuation_of};
+
+const MIN_SUPPORTED_SCHEMA_VERSION: u32 = 1;
+const MAX_SUPPORTED_SCHEMA_VERSION: u32 = RECORD_SCHEMA_VERSION;
 
 /// Where and how a chain stopped being consistent.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -54,14 +57,18 @@ pub enum ChainError {
         prev_hash: String,
     },
     /// A record uses a schema this build cannot read.
-    #[error("record {seq} uses schema version {found}; this build reads version {supported}")]
+    #[error(
+        "record {seq} uses schema version {found}; this build reads versions {supported_min} through {supported_max}"
+    )]
     UnknownSchema {
         /// The position.
         seq: u64,
         /// Its version.
         found: u32,
-        /// What this build supports.
-        supported: u32,
+        /// Lowest version this build supports.
+        supported_min: u32,
+        /// Highest version this build supports.
+        supported_max: u32,
     },
 }
 
@@ -234,10 +241,22 @@ pub enum ChainReadError {
 /// starts; everything after it is a consequence rather than independent
 /// evidence.
 pub fn verify(records: &[Record]) -> Result<(), ChainError> {
+    verify_with_schema_range(
+        records,
+        MIN_SUPPORTED_SCHEMA_VERSION,
+        MAX_SUPPORTED_SCHEMA_VERSION,
+    )
+}
+
+fn verify_with_schema_range(
+    records: &[Record],
+    supported_min: u32,
+    supported_max: u32,
+) -> Result<(), ChainError> {
     let mut previous: Option<&Record> = None;
 
     for record in records {
-        follows(previous, record)?;
+        follows_with_schema_range(previous, record, supported_min, supported_max)?;
         previous = Some(record);
     }
 
@@ -255,11 +274,26 @@ pub fn verify(records: &[Record]) -> Result<(), ChainError> {
 ///
 /// The same [`ChainError`] that [`verify`] reports for this position.
 pub fn follows(previous: Option<&Record>, record: &Record) -> Result<(), ChainError> {
-    if record.schema_version != crate::record::RECORD_SCHEMA_VERSION {
+    follows_with_schema_range(
+        previous,
+        record,
+        MIN_SUPPORTED_SCHEMA_VERSION,
+        MAX_SUPPORTED_SCHEMA_VERSION,
+    )
+}
+
+fn follows_with_schema_range(
+    previous: Option<&Record>,
+    record: &Record,
+    supported_min: u32,
+    supported_max: u32,
+) -> Result<(), ChainError> {
+    if !(supported_min..=supported_max).contains(&record.schema_version) {
         return Err(ChainError::UnknownSchema {
             seq: record.seq.get(),
             found: record.schema_version,
-            supported: crate::record::RECORD_SCHEMA_VERSION,
+            supported_min,
+            supported_max,
         });
     }
     if !record.is_sealed() {
@@ -487,10 +521,73 @@ mod tests {
             ChainError::UnknownSchema {
                 seq: 1,
                 found: 99,
-                supported: crate::record::RECORD_SCHEMA_VERSION,
+                supported_min: MIN_SUPPORTED_SCHEMA_VERSION,
+                supported_max: MAX_SUPPORTED_SCHEMA_VERSION,
             }
         );
         assert!(err.to_string().contains("this build reads version"));
+    }
+
+    #[test]
+    fn a_v1_chain_followed_by_v2_records_verifies() {
+        const TEST_SCHEMA_RANGE: std::ops::RangeInclusive<u32> = 1..=2;
+        let mut records = chain_of(3).records().to_vec();
+        for index in 1..records.len() {
+            records[index].prev_hash = records[index - 1].hash.clone();
+            records[index].schema_version = 2;
+            records[index] = records[index]
+                .clone()
+                .with_evidence(records[index].evidence.clone());
+        }
+        assert!(
+            verify_with_schema_range(
+                &records,
+                *TEST_SCHEMA_RANGE.start(),
+                *TEST_SCHEMA_RANGE.end()
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_version_above_the_range_is_refused() {
+        let mut records = chain_of(1).records().to_vec();
+        records[0].schema_version = 2;
+        records[0] = records[0].clone().with_evidence(Vec::new());
+        assert_eq!(
+            verify_with_schema_range(&records, 1, 1),
+            Err(ChainError::UnknownSchema {
+                seq: 1,
+                found: 2,
+                supported_min: 1,
+                supported_max: 1,
+            })
+        );
+    }
+
+    #[test]
+    fn a_version_below_the_range_is_refused() {
+        let mut records = chain_of(1).records().to_vec();
+        records[0].schema_version = 0;
+        records[0] = records[0].clone().with_evidence(Vec::new());
+        assert_eq!(
+            verify_with_schema_range(&records, 1, 2),
+            Err(ChainError::UnknownSchema {
+                seq: 1,
+                found: 0,
+                supported_min: 1,
+                supported_max: 2,
+            })
+        );
+    }
+
+    #[test]
+    fn v1_jsonl_bytes_remain_pinned() {
+        let chain = chain_of(1);
+        assert_eq!(
+            chain.to_jsonl(),
+            "{\"schema_version\":1,\"seq\":1,\"prev_hash\":\"\",\"hash\":\"7d259a5268616b7c62df2f7980a660f2f3a968f21e3564ca3c12afd5bd90db3c\",\"decision\":\"allowed\",\"denial\":null,\"action\":null,\"rule_source\":null,\"argv\":[\"cmd0\"],\"classification\":\"unattested\",\"evidence\":[],\"deny_list_version\":0,\"outcome\":\"not_executed\"}\n"
+        );
     }
 
     #[test]

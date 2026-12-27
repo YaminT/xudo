@@ -35,6 +35,10 @@ deny = [
   { crate = "hyper", reason = "see reqwest" },
   { crate = "tokio", reason = "the policy crate is a pure function; async belongs only in the broker, and only when justified" },
   { crate = "shlex", reason = "shlex::split re-parses a rendered command string, which reintroduces injection; one-way quoting only, added deliberately if ever" },
+  { crate = "libloading", reason = "code plugins and dynamic library loading are unsupported by design" },
+  { crate = "dlopen", reason = "code plugins and dynamic library loading are unsupported by design" },
+  { crate = "dlopen2", reason = "code plugins and dynamic library loading are unsupported by design" },
+  { crate = "abi_stable", reason = "code plugins and dynamic library loading are unsupported by design" },
 ]
 # A skip is a documented waiver, never a convenience. Each entry names the
 # duplicate, why it is not our doing, and what would remove it.
