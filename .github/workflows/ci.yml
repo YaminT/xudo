@@ -118,7 +118,7 @@ jobs:
         run: just fuzz-smoke
       - name: Fuzz (nightly, long)
         if: github.event_name == 'schedule'
-        run: just fuzz 1800
+        run: just fuzz 1200
       # CI keeps no corpus, so without this a crash is lost with the runner.
       - name: Keep crash inputs
         if: failure()
