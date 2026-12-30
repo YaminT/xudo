@@ -145,6 +145,10 @@ their argument matchers. The compiled-in deny-list is defense in depth and
 cannot be overridden by rules. `path-under` is lexical
 only; it does not enforce filesystem containment for programs that open paths
 as root.
+A rule file's `[[test]]` tables may ask as a human or, with
+`as = "harness:<label>"`, as that verified harness through the broker's own
+engine call, so `xudo check` and `xudo rules add` test the agent path too; a
+test never changes policy and never reaches the broker.
 
 There are three outcomes:
 

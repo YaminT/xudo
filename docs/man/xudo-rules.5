@@ -380,10 +380,16 @@ error.
 .B expect
 .BR allow ,
 .BR deny ,
+.BR confirm ,
 or
-.BR confirm .
+.BR ask\-human .
 .B confirm
-means permitted once a human approves.
+means permitted once a human approves, and is for a human test only.
+.B ask\-human
+means queued for a reviewer in
+.BR ido ,
+and is for a harness test only.
+Either one on the other kind of test is a test error.
 .TP
 .B action
 Optional.
@@ -393,19 +399,45 @@ would.
 Without it every action that runs the program takes part.
 An id the ruleset does not define is a test error, not a pass.
 .TP
+.B as
+Optional: who asks.
+.B human
+when absent.
+.BI harness: label
+decides the test for the verified harness
+.IR label ,
+with the facts the broker would hold for a live scope whose registry entry
+names that label, through the same engine call the broker makes.
+The facts are built inside the test runner and are not an input the broker
+can take: the broker still derives its caller from the kernel.
+A harness test reads the decision as the broker does:
+.B allow
+is a grant without a password,
+.B ask\-human
+is a queued request, and anything else, the password path included, is
+.BR deny ,
+because a harness has no password to type.
+A harness the rule does not list is therefore
+.BR deny .
+Its
+.B action
+names the action the decision must cite; it does not restrict the ruleset.
+The label need not be registered on the machine.
+.TP
 .B reason
 Optional text shown when the test fails.
 Displayed with terminal escapes removed.
 .PP
-A test is always decided for a caller classified as a human, with the default
-settings, so the result does not depend on the machine.
-Agent behaviour cannot be expressed in a test:
+A human test is decided for a caller classified as a human, a harness test
+for that harness, both with the default settings, so the result does not
+depend on the machine.
+In a human test, agent behaviour is not visible:
 .B agent\-allowed = false
 still passes
 .BR "expect = allow" ,
 and a confirmation that only an agent would be asked for is reported as
 .BR allow .
-A test that
+A human test that
 .B expect
 s a
 .B deny
@@ -419,6 +451,13 @@ When
 finds a failing test and a lint error in one run, it exits with the test
 failure status, which ranks above the lint error, and the JSON report carries
 both.
+A failed harness test is reported with its harness
+.RB ( "as harness:codex, expected allow, got deny (human path)" ),
+the summary line counts the harness tests, and in the JSON report a harness
+test's result carries
+.BR as ;
+a human test's result is unchanged.
+A failed test of either kind exits 22.
 Keys are kebab-case and an unknown key is a hard parse failure, like every
 other table.
 A test can never change a decision: it is parsed beside the ruleset, not into
