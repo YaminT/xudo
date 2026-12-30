@@ -978,6 +978,34 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn a_failed_limit_write_stops_before_the_next_resource() {
+        struct RefusingSet(RefCell<Vec<rustix::process::Resource>>);
+        impl LimitOps for RefusingSet {
+            fn pid1_limits(&self) -> Result<String, SysError> {
+                let mut rows = String::from("Limit Soft Hard Units\n");
+                for spec in LINUX_LIMITS {
+                    writeln!(rows, "{} unlimited unlimited", spec.label).unwrap();
+                }
+                Ok(rows)
+            }
+
+            fn set(
+                &self,
+                resource: rustix::process::Resource,
+                _limit: rustix::process::Rlimit,
+            ) -> Result<(), SysError> {
+                self.0.borrow_mut().push(resource);
+                Err(SysError::unsupported("injected setrlimit refusal"))
+            }
+        }
+        let limits = RefusingSet(RefCell::new(Vec::new()));
+        let err = reset_rlimits_from_pid1_with(&limits).unwrap_err();
+        assert!(err.to_string().contains("injected setrlimit refusal"));
+        assert_eq!(*limits.0.borrow(), [rustix::process::Resource::Cpu]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn incomplete_or_malformed_pid1_limits_refuse_before_any_set() {
         struct Limits {
             source: String,

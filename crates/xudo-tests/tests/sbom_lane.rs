@@ -157,7 +157,7 @@ fn the_installer_is_covered_by_the_signed_checksum_asset_count() {
     assert!(release.contains("arch: amd64") && release.contains("arch: arm64"));
     assert!(release.contains("xudo-install.sh > SHA256SUMS"));
     assert!(!release.contains("xudo-install.sh.cosign.bundle"));
-    for path in ["README.md", "howiwork.md"] {
+    for path in ["QUICKSTART.md", "howiwork.md"] {
         let docs = read(path);
         assert!(docs.contains("SHA256SUMS.cosign.bundle"), "{path}");
         assert!(

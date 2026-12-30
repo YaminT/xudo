@@ -61,9 +61,12 @@ install -m 0644 "$root/rules/examples/20-services-lifecycle.toml.example" \
     "$stage/usr/share/xudo/examples/20-services-lifecycle.toml"
 install -m 0644 "$root/rules/examples/50-remove-path.toml.example" \
     "$stage/usr/share/xudo/examples/50-remove-path.toml"
+for pack in "$root"/rules/examples/pack-*.toml.example; do
+    install -m 0644 "$pack" "$stage/usr/share/xudo/examples/$(basename "$pack" .example)"
+done
 mkdir -p "$stage/usr/share/lintian/overrides"
 install -m 0644 "$root/packaging/deb/lintian-overrides" "$stage/usr/share/lintian/overrides/xudo"
-install -m 0644 "$root/README.md" "$root/SECURITY.md" "$root/packaging/deb/copyright" \
+install -m 0644 "$root/README.md" "$root/QUICKSTART.md" "$root/SECURITY.md" "$root/packaging/deb/copyright" \
     "$stage/usr/share/doc/xudo/"
 install -m 0644 "$root/packaging/deb/first-install-notice" "$stage/usr/share/xudo/first-install-notice"
 {

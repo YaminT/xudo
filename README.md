@@ -1,58 +1,50 @@
 # xudo
 
-**sudo for AI harnesses.** xudo checks each privileged command and its exact
-arguments against root-owned rules. A verified harness may run an allowed
-command without a password after the operator explicitly enables the agent
-path. A human-required request waits in `ido`; a denied command never runs.
+Scoped host administration for operators of **persistent Debian/Ubuntu hosts**
+running unattended agents as **dedicated service accounts**. xudo checks exact
+commands against root-owned rules, grants selected actions to registered service
+scopes, and queues exceptions for a separate reviewer in `ido`.
 
-> Product behavior: [howiwork.md](howiwork.md). **Beta; not externally
-> audited.** See [security limits](SECURITY.md).
+**Not for:** an interactive assistant sharing your own account, general agent
+containment, or disposable CI. For a fixed handful of commands, exact sudoers
+entries are simpler: use those.
 
-## Install
+- **vs sudoers/polkit:** they grant exact commands or D-Bus actions per user; xudo adds per-argument typed rules, registered agent scopes, a reviewer queue and freeze.
+- **vs containers:** they isolate a workload from the host; xudo grants scoped root *on* the host and contains nothing else.
 
-Use the [verified install script](packaging/install/xudo-install.sh) from the
-[GitHub Release](https://github.com/YaminT/xudo/releases). Download the script
-and the signed checksum files, verify the script, then run it with an explicit
-tag:
+**Beta; not externally audited.** Read the [security limits](SECURITY.md).
+Supported: Debian 13, Ubuntu 24.04 and 26.04, amd64 and arm64, with systemd.
 
-```sh
-curl -fL --remote-name-all https://github.com/YaminT/xudo/releases/download/<tag>/xudo-install.sh https://github.com/YaminT/xudo/releases/download/<tag>/SHA256SUMS https://github.com/YaminT/xudo/releases/download/<tag>/SHA256SUMS.cosign.bundle
-cosign verify-blob --bundle SHA256SUMS.cosign.bundle --certificate-identity https://github.com/YaminT/xudo/.github/workflows/release.yml@refs/tags/<tag> --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS && grep -F '  xudo-install.sh' SHA256SUMS | sha256sum --check && bash ./xudo-install.sh --tag <tag>
-```
+## First useful action
 
-Then run `sudo xudo setup --user "$USER"` to install the human path and join the group.
-
-Supported: Debian 13, Ubuntu 24.04 and 26.04, amd64 and arm64. The package
-installs no passwordless rule. Passwordless harness execution is off by
-default and requires service enrollment, a matching root-owned rule, and the
-explicit `sudo xudo install --agent-path` opt-in (sudo or sudo-rs only), which
-refuses while `kernel.yama.ptrace_scope` is 0; the broker and the gate check
-the live value again on every passwordless run.
-
-## Example
+Follow [QUICKSTART.md](QUICKSTART.md) to verify and install the package, enroll
+`codex` as a dedicated service, review the web-ops starter pack, and explicitly
+enable the agent path. Then, **inside that enrolled service**:
 
 ```sh
-xudo explain -- /usr/bin/systemctl --no-pager --full status systemd-journald.service
-xudo exec -- /usr/bin/systemctl --no-pager --full status systemd-journald.service
+xudo explain -- /usr/bin/systemctl --no-pager --no-ask-password restart example-web.service
+xudo exec -- /usr/bin/systemctl --no-pager --no-ask-password restart example-web.service
 ```
 
-`explain` shows the decision and runs nothing. For a human, `exec` uses the
-host's password prompt; the group is what lets you reach it. A harness request that a rule marks `ask-human` is
-queued in root-owned state for its separate reviewer to inspect in `ido`; the
-broker rechecks it before running it through the password path. Unmatched and
-denied commands do not run.
+The second command runs without a password only for the registered scope named
+by the rule. A human uses the host's password path. An `ask-human` request waits
+for its separate reviewer in `ido`; an unmatched or denied command never runs.
+The default install grants no passwordless action. Upgrades turn the agent path
+off until the operator explicitly enables it again. The agent path refuses while
+`kernel.yama.ptrace_scope` is 0; broker and gate recheck the live value on every
+passwordless run.
 
 ## How it works
 
-The broker authenticates a harness from kernel-attested facts and a root-owned
-registry, then checks the command against rules and a compiled-in deny-list.
-The gate checks the request again before executing it. Rules constrain
-arguments position by position. `remove-path` is a bounded typed operation;
-it does not run `rm`. Rule packs can be previewed and installed only with a
-review token after a root password prompt.
+The broker authenticates the service scope from kernel facts and a root-owned
+registry, checks policy and writes the audit trail. The gate checks policy again
+before executing the validated file descriptor. Narrow root-owned rules are the
+boundary; the compiled-in deny-list is defense in depth. xudo does not constrain
+other credentials, network access, or commands that bypass it.
 
-- [How xudo works](howiwork.md)
+- [Quickstart and recovery](QUICKSTART.md)
+- [Product source of truth](howiwork.md)
 - [Security and reporting](SECURITY.md)
-- [xudo command manual](docs/man/xudo.1)
+- [Command manual](docs/man/xudo.1)
 - [Rule file manual](docs/man/xudo-rules.5)
 - [Human queue manual](docs/man/ido.1)

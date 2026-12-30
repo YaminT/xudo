@@ -637,6 +637,8 @@ if ! apt-get remove -y xudo >/var/tmp/e2e-remove.log 2>&1; then
     cat /var/tmp/e2e-remove.log >&2
     bad "e2e: apt remove after the journey"
 fi
+
+. /harness/quickstart.sh
 rm -f "$env_file"
 userdel -r "$admin" >/dev/null 2>&1 || true
 userdel -r "$reviewer" >/dev/null 2>&1 || true

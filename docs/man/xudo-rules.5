@@ -53,8 +53,8 @@ a harness sharing the human's uid cannot be separated from the human at
 .BR kernel.yama.ptrace_scope=0 ,
 and one person cannot review themselves.
 .B max\-sessions
-(1 to 1024) is required, stored and hashed into the entry, and enforced by
-nothing; it stays so files
+(1 to 1024) is required, stored and hashed into the entry, but reserved and
+not enforced. It does not limit concurrent sessions. It stays so files
 .B xudo agent enrol
 already wrote still load.
 .PP
