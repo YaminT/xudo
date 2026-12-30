@@ -389,5 +389,5 @@ jobs:
         with:
           tool: just@1.59.0,cargo-auditable@0.7.7
           fallback: none
-      - name: Installed package under systemd as PID 1
+      - name: Installed package and QUICKSTART journey under systemd as PID 1
         run: just systemd-test

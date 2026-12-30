@@ -6,7 +6,8 @@ claims consistent with this file and with the implementation.
 
 ## What xudo does
 
-xudo is a Linux privilege broker for AI harnesses. A harness calls `xudo exec`
+xudo is a Linux privilege broker for unattended agents running as dedicated
+service accounts on persistent Debian/Ubuntu hosts. A harness calls `xudo exec`
 with a program and its exact argument vector. xudo checks the request against
 root-owned rules and their argument matchers, with a compiled-in deny-list as
 defense in depth, then either runs it, queues it for a human, or refuses it.
@@ -56,6 +57,10 @@ names, environment, process ancestry, and command-line hints do not authorize.
 The broker and gate both make decisions; any mismatch, stale generation,
 missing state, or error fails closed.
 
+"Verified harness" means only that the request came from a registered,
+root-created scope. It says nothing about whether that agent, its prompts or
+its inputs can be trusted: the rules alone bound what it may do.
+
 ## Harness enrollment and passwordless execution
 
 The only enrollment path is the **service way**. An operator runs
@@ -83,6 +88,9 @@ or when it cannot be read, they refuse with `ptrace_scope_open`, mint and run
 nothing, and `xudo doctor` shows the agent path as `disabled`. Root-created
 cgroups and registry state are the authentication basis; display names are
 not.
+
+The registry field `max-sessions` is required (1 to 1024), stored and hashed,
+but reserved and **not enforced**; it does not limit concurrent sessions.
 
 A registry entry with `way = "session"` (a harness running in the human's own
 account) is refused at load: the whole registry then fails closed as a
@@ -208,6 +216,10 @@ broker, gate, queue, freeze controls, and decision records use bounded
 root-owned state. Root's thaw lifts every freeze marker. A reviewer's thaw
 removes only that reviewer's uid marker, not any `frozen-h-<label>` marker.
 Only `sudo xudo thaw` can lift a harness marker.
+
+`xudo audit` defaults to `$HOME/.local/state/ido/log.jsonl`, the user-side ido
+log, not the broker log. Check the broker with
+`sudo xudo audit --log /var/lib/xudo/audit.jsonl --against-journal`.
 
 The audit trail is hash-chained and the system journal receives root-written
 records. `xudo audit --against-journal` can compare the local file to the

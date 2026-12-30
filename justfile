@@ -414,6 +414,7 @@ install-script-test:
 # The same package with systemd as PID 1: the socket really starts, the
 # postinst probe runs, a group member types a password on a pty, the audit
 # trail is checked, and remove stops the socket. Needs Docker.
+# Includes QUICKSTART.md as an executable row (ci/systemd/quickstart.sh).
 # ci/systemd/run.sh says how the container is booted and what is asserted.
 systemd-test: deb
     CARGO_TARGET_DIR=target/systemd-short-ttl cargo build -p xudo-bin -p xudod-bin -p xudo-gate-bin -p ido-bin --release --locked --features xudod/lane-short-ttl --target {{musl_triple}}

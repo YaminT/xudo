@@ -124,6 +124,8 @@ boot_once() {
         -v "$short_ttl_deb:/opt/xudo-short-ttl.deb:ro" \
         -v "$root/ci/differential/exec.exp:/opt/exec.exp:ro" \
         -v "$here:/harness:ro" \
+        -v "$root/QUICKSTART.md:/guide.md:ro" \
+        -v "$root/packaging/install/xudo-install.sh:/candidate-installer:ro" \
         "$image" \
         sh -c "$boot" >/dev/null; then
         echo "boot: $image container did not start" >&2

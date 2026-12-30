@@ -441,7 +441,8 @@ No match exits
 .TP
 .B doctor
 Report the platform, the ruleset, how this caller would be classified, and
-every other path to root on this machine.
+the paths to root it can inspect on this machine.
+It cannot prove that no other root path exists.
 It reads as you.
 What you cannot read is reported as unverified, never as absent; run it as
 root as well to read what this account cannot.
@@ -639,6 +640,10 @@ Anything else, such as
 .BR pam_sss ,
 .B pam_systemd_home
 or a bracket control of the operator's own, makes it refuse.
+The registry field
+.B max\-sessions
+is required (1 to 1024), stored and hashed, but reserved and not enforced.
+It does not limit concurrent sessions.
 Enrollment creates the registry and service scope but does not add a command
 rule. A root-owned rule must name the harness and allow the exact command.
 Passwordless execution also requires the explicit agent-path installation.
@@ -818,6 +823,9 @@ The default path is
 .B XDG_STATE_HOME
 is not read; if it is set, pass
 .BR \-\-log .
+This default checks the user-side ido log, not the broker.
+To check the broker, use
+.B sudo xudo audit \-\-log /var/lib/xudo/audit.jsonl \-\-against\-journal .
 The broker's own log is
 .IR /var/lib/xudo/audit.jsonl .
 .B \-\-against\-journal
@@ -978,8 +986,8 @@ band a program uses for its own failures and below
 .BR 128 ,
 where a shell reports a killed child as
 .IR 128+signal .
-A refusal is therefore distinct from a command that ran and failed, and from
-a command that was killed.
+These statuses describe xudo refusals. An executed command can return the same
+status, so the status alone does not prove whether it ran.
 .SH FILES
 .TP
 .I /etc/xudo/rules.d/

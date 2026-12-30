@@ -229,7 +229,8 @@ pub enum Command {
     },
 
     /// Report the platform, the ruleset, how this caller would be classified,
-    /// and every other path to root on this machine.
+    /// and the paths to root it can inspect on this machine. It cannot prove
+    /// that no other path to root exists.
     ///
     /// Reads as you. What you cannot read is reported as unverified, never as
     /// absent: run it as root as well to read what this account cannot.
@@ -328,9 +329,10 @@ pub enum Command {
 
     /// Verify that the audit log has not been edited.
     Audit {
-        /// The log to read. Defaults to `$HOME/.local/state/ido/log.jsonl`;
-        /// pass this if `XDG_STATE_HOME` is set, because the environment is not
-        /// consulted.
+        /// The log to read. Defaults to your own ido log,
+        /// `$HOME/.local/state/ido/log.jsonl`, not the broker's; check the
+        /// broker with `sudo xudo audit --log /var/lib/xudo/audit.jsonl`.
+        /// Pass this if `XDG_STATE_HOME` is set: the environment is not read.
         #[arg(long, value_name = "PATH")]
         log: Option<PathBuf>,
 

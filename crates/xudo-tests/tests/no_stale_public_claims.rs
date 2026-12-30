@@ -1012,7 +1012,12 @@ fn the_pattern_check_catches_both_spellings() {
 #[test]
 fn xudo_docs_never_pipe_an_installer_into_a_shell() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let pages = ["README.md", "howiwork.md", "docs/man/xudo.1"];
+    let pages = [
+        "README.md",
+        "QUICKSTART.md",
+        "howiwork.md",
+        "docs/man/xudo.1",
+    ];
     for page in pages {
         let text = fs::read_to_string(root.join(page)).unwrap();
         let lines: Vec<_> = text.lines().collect();
