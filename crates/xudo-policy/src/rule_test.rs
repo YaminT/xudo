@@ -966,7 +966,8 @@ args = [{ name = "verb", matcher = { literal = "status" } }]
         );
     }
 
-    /// Every shape a human test can take, passing, failing and in error.
+    /// Every shape a human test can take, passing, failing and in error, in
+    /// at most the eight tests a file may hold under miri.
     const HUMAN_CORPUS: &str = r#"
 [[deny]]
 id = "xudo.protect.purge-xudo"
@@ -983,21 +984,12 @@ argv = ["/usr/bin/apt-get", "update"]
 expect = "confirm"
 
 [[test]]
-argv = ["/usr/bin/apt-get", "update", "-y"]
-expect = "allow"
-
-[[test]]
 argv = ["/usr/bin/apt-get", "purge"]
 expect = "confirm"
 action = "xudo.pkg.purge"
 
 [[test]]
 argv = ["/usr/bin/apt-get", "purge"]
-expect = "deny"
-action = "xudo.pkg.update"
-
-[[test]]
-argv = ["/usr/bin/apt-get", "install"]
 expect = "deny"
 action = "xudo.pkg.update"
 
@@ -1041,7 +1033,7 @@ expect = "deny"
             let _ = write!(digest, "{byte:02x}");
         }
         assert_eq!(
-            digest, "e68eac3e0662a44d4b3193afc2c0f5135a61dacff4967765d449788f7442698d",
+            digest, "530cdf033a56cbd77d69d055f4f028c95d77fdaf3692743e69b0e1fef9676d76",
             "{rendered}"
         );
     }
