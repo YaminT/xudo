@@ -1,0 +1,13 @@
+---
+source: crates/xudo/src/cli.rs
+expression: out
+---
+ok: 1 action(s) in 1 file(s), generation fed2c113d0c2
+no service lifecycle rule: copy /usr/share/xudo/examples/20-services-lifecycle.toml to /etc/xudo/rules.d/ and list your units
+tests: 3 passed, 3 failed (6 as a harness)
+FAIL 10-harness.toml:27: as harness:ci, expected allow, got deny (human path) by xudo.harness.ok
+  argv: /usr/bin/xudo-demo status
+FAIL 10-harness.toml:32: as harness:codex, expected ask-human, got allow by xudo.harness.ok
+  argv: /usr/bin/xudo-demo status
+ERROR 10-harness.toml:37: expect = "confirm" cannot hold as harness:codex: confirm is for a human, ask-human for a harness
+  argv: /usr/bin/xudo-demo status

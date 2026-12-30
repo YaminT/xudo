@@ -392,7 +392,7 @@ fn serve_request(
         request,
         policy,
     } = evaluated;
-    if decision.denial == Some(xudo_policy::DenialCode::AskHuman) {
+    if decision.queues_for_review() {
         return queue_ask_human(
             conn, platform, &identity, &request, &decision, &caller, &policy,
         );

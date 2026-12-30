@@ -172,3 +172,9 @@ argv = [
 ]
 expect = "deny"
 reason = "no rule accepts -o, which names a program to run as root"
+
+[[test]]
+argv = ["/usr/bin/apt-get", "update"]
+expect = "deny"
+as = "harness:ops"
+reason = "no shipped rule names a harness: a verified harness takes the human path, where it has no password"

@@ -117,3 +117,9 @@ argv = [
 ]
 expect = "deny"
 reason = "near miss: a template unit can load a kernel module"
+
+[[test]]
+argv = ["/usr/bin/systemctl", "--no-pager", "reset-failed", "nginx.service"]
+expect = "deny"
+as = "harness:ops"
+reason = "no shipped rule names a harness: a verified harness takes the human path, where it has no password"

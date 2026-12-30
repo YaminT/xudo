@@ -53,7 +53,7 @@ use xudo_audit::Approval;
 use xudo_gate::request::{
     AttestedClass, BoottimeMillis, PendingRequest, REQUEST_SCHEMA_VERSION, is_boot_id, is_nonce,
 };
-use xudo_policy::{CallerFacts, Classification, Decision, HarnessRegistry, Verdict};
+use xudo_policy::{CallerFacts, Classification, Decision, HarnessRegistry};
 use xudo_sys::{
     Authorized, Entropy, PeerCalls, ProcFile, Spool, SpoolError, StatusUids, SysError, Syscalls,
     TEMP_PREFIX, parse_stat, parse_status_uids, ptrace_contained,
@@ -176,9 +176,7 @@ pub fn exec_path(
             identity.cgroup_attestation,
             CgroupAttestation::UnregisteredScope(_)
         );
-    let granted = decision.verdict == Verdict::Allow
-        && decision.harness_grant.is_some()
-        && decision.harness_grant == decision.action;
+    let granted = decision.grants_harness();
     // Only a harness the registry still names runs without a password. Every
     // registered harness is a service: a `way = "session"` file does not load.
     let service = registry.get(agent_id).is_some();

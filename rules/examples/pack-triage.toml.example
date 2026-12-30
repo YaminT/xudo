@@ -99,3 +99,28 @@ argv = ["/usr/bin/ss", "-tulpn"]
 expect = "deny"
 action = "pack.triage.listeners"
 reason = "near miss: the full flags token must match byte for byte"
+
+# The agent path, decided for the enrolled harness as the broker decides it.
+[[test]]
+argv = ["/usr/bin/journalctl", "--no-pager", "-u", "example-web.service", "-n", "100"]
+expect = "allow"
+action = "pack.triage.logs"
+as = "harness:codex"
+
+[[test]]
+argv = ["/usr/bin/ss", "-tulpnH"]
+expect = "allow"
+action = "pack.triage.listeners"
+as = "harness:codex"
+
+[[test]]
+argv = ["/usr/bin/journalctl", "--no-pager", "-u", "ssh.service", "-n", "100"]
+expect = "deny"
+as = "harness:codex"
+reason = "near miss: the harness gets only the listed unit"
+
+[[test]]
+argv = ["/usr/bin/ss", "-tulpnH"]
+expect = "deny"
+as = "harness:ci"
+reason = "a harness the pack is not for takes the human path, where it has no password"

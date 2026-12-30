@@ -11,15 +11,17 @@
 //!
 //! The tests are decided by [`xudo_policy::run_tests`], which asks the engine
 //! `xudo explain` asks, for an unattested human and the default settings, so
-//! the answer does not depend on the machine or its configuration.
+//! the answer does not depend on the machine or its configuration. A test
+//! with `as = "harness:<label>"` is decided for that verified harness instead,
+//! as the broker decides it; its report names the harness.
 
 use std::io::Write;
 
 use serde_json::{Map, Value, json};
 use term_sanitize::{Clean, Limits};
 use xudo_policy::{
-    CallerFacts, Classification, DenialCode, ExitCode, Matcher, RuleSet, TestError, TestOutcome,
-    TestResult,
+    CallerFacts, Classification, DenialCode, ExitCode, Expectation, Matcher, RuleSet, TestError,
+    TestOutcome, TestResult,
     engine::Settings,
     fuzz_check::{Finding, FindingKind, FuzzConfig, FuzzReport, fuzz},
     run_tests,
@@ -372,10 +374,22 @@ fn human_report(
         return;
     }
     let failed = report.failed();
+    // Only when a test asks as a harness, so a ruleset without one reads as
+    // it always did.
+    let harness = report
+        .results
+        .iter()
+        .filter(|result| result.test.caller.harness().is_some())
+        .count();
     let _ = writeln!(
         out,
-        "tests: {} passed, {failed} failed",
-        report.results.len().saturating_sub(failed)
+        "tests: {} passed, {failed} failed{}",
+        report.results.len().saturating_sub(failed),
+        if harness > 0 {
+            format!(" ({harness} as a harness)")
+        } else {
+            String::new()
+        }
     );
     for result in &report.results {
         failure(result, out);
@@ -454,12 +468,26 @@ fn failure(result: &TestResult, out: &mut dyn Write) {
         } => (
             "FAIL",
             format!(
-                "expected {}{}, got {actual}{}{}",
+                "{}expected {}{}, got {actual}{}{}",
+                test.caller
+                    .harness()
+                    .map_or(String::new(), |label| format!("as harness:{label}, ")),
                 test.expect,
                 test.action
                     .as_ref()
                     .map_or(String::new(), |id| format!(" from {}", safe(id.as_str()))),
-                denial.map_or(String::new(), |code| format!(" ({})", code.as_str())),
+                // A harness sent to the human path is refused with no code:
+                // it has no password to type.
+                denial.map_or_else(
+                    || {
+                        if *actual == Expectation::Deny {
+                            " (human path)".to_owned()
+                        } else {
+                            String::new()
+                        }
+                    },
+                    |code| format!(" ({})", code.as_str())
+                ),
                 decided_by
                     .as_ref()
                     .map_or(String::new(), |id| format!(" by {}", safe(id.as_str())))
@@ -577,6 +605,10 @@ fn result_json(result: &TestResult) -> Value {
         ("action", json!(test.action)),
         ("reason", json!(test.reason)),
     ];
+    // Only on a harness test, so a human test's record is what it always was.
+    if test.caller.harness().is_some() {
+        fields.push(("as", json!(test.caller)));
+    }
     match &result.outcome {
         TestOutcome::Pass => fields.push(("outcome", json!("pass"))),
         TestOutcome::Fail {
@@ -596,6 +628,7 @@ fn result_json(result: &TestResult) -> Value {
                 json!(match error {
                     TestError::EmptyArgv => "empty-argv",
                     TestError::UnknownAction(_) => "unknown-action",
+                    TestError::OutcomeNotForCaller { .. } => "outcome-not-for-caller",
                 }),
             ),
             ("message", json!(error.to_string())),

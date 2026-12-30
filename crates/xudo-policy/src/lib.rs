@@ -92,4 +92,6 @@ pub use rule::{
     Action, ActionId, HarnessLint, OpenUnitLint, Outcome, ParsedFile, RuleSet, RuleSetError,
     Source, Tier, harness_near_miss,
 };
-pub use rule_test::{Expectation, RuleTest, TestError, TestOutcome, TestResult, run_tests};
+pub use rule_test::{
+    Expectation, RuleTest, TestCaller, TestError, TestOutcome, TestResult, run_tests,
+};

@@ -42,3 +42,9 @@ reason = "near miss: -un prints a name, and the rule matches one literal"
 argv = ["/usr/bin/id", "-u", "root"]
 expect = "deny"
 reason = "a username would read another account"
+
+[[test]]
+argv = ["/usr/bin/id", "-u"]
+expect = "deny"
+as = "harness:ops"
+reason = "no shipped rule names a harness: a verified harness takes the human path, where it has no password"

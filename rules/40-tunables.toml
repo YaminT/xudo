@@ -77,3 +77,9 @@ reason = "near miss: below the range the rule allows"
 argv = ["/usr/sbin/sysctl", "-q", "-w", "kernel.core_pattern=|/tmp/x"]
 expect = "deny"
 reason = "no rule accepts core_pattern, which is a program specification"
+
+[[test]]
+argv = ["/usr/sbin/sysctl", "-q", "-w", "vm.max_map_count=262144"]
+expect = "deny"
+as = "harness:ops"
+reason = "no shipped rule names a harness: a verified harness takes the human path, where it has no password"

@@ -131,3 +131,9 @@ reason = "only the listed properties"
 argv = ["/usr/bin/systemctl", "--no-pager", "--full", "edit", "nginx.service"]
 expect = "deny"
 reason = "no rule accepts edit, which rewrites a unit definition"
+
+[[test]]
+argv = ["/usr/bin/journalctl", "--no-pager", "-u", "nginx.service", "-n", "100"]
+expect = "deny"
+as = "harness:ops"
+reason = "no shipped rule names a harness: a verified harness takes the human path, where it has no password"
