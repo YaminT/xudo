@@ -2334,14 +2334,14 @@ fn the_example_pack_passes_the_review_rules_add_makes() {
     let review = xudo_policy::pack::review(shipped, with_pack, &codex, change)
         .unwrap_or_else(|e| panic!("the example pack is refused: {e}"));
     let lines = review.lines();
-    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines.len(), 4, "{lines:?}");
     assert!(
-        lines.first().unwrap().starts_with("codex gains (no password): pack.web.restart: /usr/bin/systemctl --no-pager --no-ask-password restart"),
+        lines.iter().any(|line| line.starts_with("codex gains (no password): pack.web.restart: /usr/bin/systemctl --no-pager --no-ask-password restart")),
         "{lines:?}"
     );
     assert!(review.losses.is_empty());
     // The waiver is shown, and the engine finds only gains.
-    assert_eq!(review.waivers.len(), 1, "{:?}", review.waivers);
+    assert_eq!(review.waivers.len(), 2, "{:?}", review.waivers);
     assert!(
         review.effects.iter().all(|e| e.widens),
         "{:?}",
@@ -2359,4 +2359,382 @@ fn the_example_pack_passes_the_review_rules_add_makes() {
         bytes: clash.into_bytes(),
     });
     assert!(xudo_policy::pack::review(shipped_files(), clashing, &codex, change).is_err());
+}
+
+const STARTER_PACKS: &[(&str, &str)] = &[
+    (
+        "triage",
+        include_str!("../../../rules/examples/pack-triage.toml.example"),
+    ),
+    (
+        "packages",
+        include_str!("../../../rules/examples/pack-packages.toml.example"),
+    ),
+];
+
+#[test]
+fn starter_packs_refuse_extra_flags_other_units_and_option_injection() {
+    for (name, text) in STARTER_PACKS {
+        let parsed = RuleSet::parse_file(&format!("pack-{name}.toml"), text).unwrap();
+        let results =
+            xudo_policy::run_tests(&parsed.rules, &parsed.tests, &human(), Settings::default());
+        assert!(
+            results.iter().all(|r| r.outcome.passed()),
+            "{name}: {results:?}"
+        );
+        assert!(parsed.rules.self_denying_actions().is_empty());
+        let codex = Ok(vec![HarnessFile {
+            name: b"codex.toml".to_vec(),
+            bytes: b"label = \"codex\"\nway = \"service\"\naccount = \"agent\"\nreviewers = [\"alice\"]\nmax-sessions = 1\n".to_vec(),
+        }]);
+        // Replace the overlapping human-only diagnostics/package files, as in
+        // the quickstart. Keeping them would withhold the harness grant.
+        let before: Vec<_> = shipped_files()
+            .into_iter()
+            .filter(|f| f.name != b"10-diagnostics.toml" && f.name != b"30-packages.toml")
+            .collect();
+        let mut after = before.clone();
+        after.push(RuleFile {
+            name: format!("pack-{name}.toml").into_bytes(),
+            bytes: text.as_bytes().to_vec(),
+        });
+        let review = xudo_policy::pack::review(
+            before,
+            after,
+            &codex,
+            xudo_policy::pack::Change::Add {
+                pack: text.as_bytes(),
+                allow_waivers: true,
+            },
+        )
+        .unwrap();
+        assert!(!review.gains.is_empty(), "{name}");
+        for action in parsed.rules.actions() {
+            let good = parsed
+                .tests
+                .iter()
+                .find(|t| {
+                    t.action.as_ref() == Some(&action.id)
+                        && t.expect == xudo_policy::Expectation::Allow
+                })
+                .unwrap();
+            let mut argv = good.argv.clone();
+            argv.push("--extra".into());
+            let (exe, operands) = argv.split_first().unwrap();
+            assert_eq!(
+                evaluate_command(
+                    &parsed.rules,
+                    &human(),
+                    &Arg::from(exe.as_str()),
+                    &Argv::new(operands.iter().map(String::as_str).collect::<Vec<_>>()),
+                    Settings::default()
+                )
+                .verdict,
+                Verdict::Deny,
+                "{name}: {argv:?}"
+            );
+        }
+    }
+}
+
+fn codex() -> CallerFacts {
+    CallerFacts::new(
+        Classification::EnrolledAgent {
+            agent_id: "codex".into(),
+            session_id: "xudo-agent@codex.service".into(),
+            declared_yolo: false,
+        },
+        1000,
+    )
+}
+
+fn pack_decision(pack: &str, caller: &CallerFacts, argv: &[&str]) -> xudo_policy::Decision {
+    let text = STARTER_PACKS
+        .iter()
+        .find(|(name, _)| *name == pack)
+        .unwrap()
+        .1;
+    let parsed = RuleSet::parse_file(&format!("pack-{pack}.toml"), text).unwrap();
+    let (exe, operands) = argv.split_first().unwrap();
+    evaluate_command(
+        &parsed.rules,
+        caller,
+        &Arg::from(*exe),
+        &Argv::new(operands.to_vec()),
+        Settings::default(),
+    )
+}
+
+#[test]
+fn starter_packs_grant_the_named_harness_exactly_their_listed_argv() {
+    for (pack, argv, id) in [
+        (
+            "triage",
+            &[
+                "/usr/bin/journalctl",
+                "--no-pager",
+                "-u",
+                "example-web.service",
+                "-n",
+                "200",
+            ][..],
+            "pack.triage.logs",
+        ),
+        (
+            "triage",
+            &["/usr/bin/ss", "-tulpnH"][..],
+            "pack.triage.listeners",
+        ),
+        (
+            "packages",
+            &[
+                "/usr/bin/apt",
+                "-y",
+                "--no-install-recommends",
+                "--no-remove",
+                "install",
+                "--",
+                "jq",
+            ][..],
+            "pack.packages.install",
+        ),
+    ] {
+        let decision = pack_decision(pack, &codex(), argv);
+        assert_eq!(decision.verdict, Verdict::Allow, "{argv:?}");
+        assert_eq!(
+            decision
+                .harness_grant
+                .as_ref()
+                .map(xudo_policy::ActionId::as_str),
+            Some(id)
+        );
+        // A different enrolled label gets no grant from a pack for codex.
+        let other = CallerFacts::new(
+            Classification::EnrolledAgent {
+                agent_id: "other".into(),
+                session_id: "xudo-agent@other.service".into(),
+                declared_yolo: false,
+            },
+            1000,
+        );
+        assert_eq!(pack_decision(pack, &other, argv).harness_grant, None);
+        assert_eq!(pack_decision(pack, &human(), argv).harness_grant, None);
+    }
+}
+
+#[test]
+fn triage_pack_denies_other_units_unbounded_lines_and_split_or_joined_flags() {
+    const J: &str = "/usr/bin/journalctl";
+    let near_misses: &[&[&str]] = &[
+        &[J, "--no-pager", "-u", "ssh.service", "-n", "10"],
+        &[J, "--no-pager", "-u", "example-web.service.d", "-n", "10"],
+        &[J, "--no-pager", "-u", "example-web", "-n", "10"],
+        &[J, "--no-pager", "-u", "example-web.service", "-n", "0"],
+        &[J, "--no-pager", "-u", "example-web.service", "-n", "201"],
+        &[J, "--no-pager", "-u", "example-web.service", "-n", "-1"],
+        &[J, "--no-pager", "-u", "example-web.service", "-n", "+10"],
+        &[J, "--no-pager", "-u", "example-web.service", "-n", "all"],
+        &[J, "--no-pager", "-u", "example-web.service"],
+        &[J, "--no-pager", "-u=example-web.service", "-n", "10"],
+        &[J, "--no-pager", "--unit=example-web.service", "-n", "10"],
+        &[J, "--no-pager", "-u", "example-web.service", "-n10"],
+        &[J, "--no-pager", "-u", "example-web.service", "--lines=10"],
+        &[J, "-u", "example-web.service", "-n", "10"],
+        &[
+            J,
+            "--no-pager",
+            "-u",
+            "example-web.service",
+            "-n",
+            "10",
+            "--rotate",
+        ],
+        &[
+            J,
+            "--no-pager",
+            "-u",
+            "example-web.service",
+            "-n",
+            "10",
+            "--vacuum-size=1",
+        ],
+        &[
+            J,
+            "--no-pager",
+            "-u",
+            "example-web.service",
+            "-n",
+            "10",
+            "-D",
+            "/home",
+        ],
+        &[
+            J,
+            "--no-pager",
+            "-u",
+            "example-web.service",
+            "-n",
+            "10",
+            "--file=/etc/shadow",
+        ],
+        &[J, "--pager", "-u", "example-web.service", "-n", "10"],
+        &[
+            "/bin/journalctl",
+            "--no-pager",
+            "-u",
+            "example-web.service",
+            "-n",
+            "10",
+        ],
+        &["/usr/bin/ss", "-tulpnH", "-F", "/etc/shadow"],
+        &["/usr/bin/ss", "-tulpnHF/etc/shadow"],
+        &["/usr/bin/ss", "-t", "-u", "-l", "-p", "-n", "-H"],
+        &["/usr/bin/ss", "-tulpnHe"],
+        &["/usr/bin/ss", "-tulpnH", "-K"],
+        &["/usr/bin/ss"],
+        &["/usr/sbin/ss", "-tulpnH"],
+    ];
+    for argv in near_misses {
+        for caller in [codex(), human()] {
+            let decision = pack_decision("triage", &caller, argv);
+            assert_eq!(decision.verdict, Verdict::Deny, "{argv:?}");
+            assert_eq!(decision.harness_grant, None, "{argv:?}");
+        }
+    }
+}
+
+/// Package operands after the fixed `apt -y --no-install-recommends
+/// --no-remove install --` head; none may be accepted.
+const PACKAGE_TAIL_MISSES: &[&[&str]] = &[
+    &["curl"],
+    &["ripgrep", "curl"],
+    &["ripgrep", "jq", "ripgrep"],
+    &[],
+    &["jq=1.6"],
+    &["jq:amd64"],
+    &["jq/unstable"],
+    &["./jq.deb"],
+    &["/tmp/jq.deb"],
+    &["jq-"],
+    &["JQ"],
+    &["--reinstall", "jq"],
+    &["jq", "--reinstall"],
+    &["-oDPkg::Pre-Invoke::=/bin/sh"],
+    &["-o", "APT::Update::Pre-Invoke::=/bin/sh"],
+];
+
+/// Whole argvs that change the options, the verb or the program.
+const PACKAGE_ARGV_MISSES: &[&[&str]] = &[
+    &[
+        "-o",
+        "DPkg::Pre-Invoke::=/bin/sh",
+        "-y",
+        "--no-install-recommends",
+        "--no-remove",
+        "install",
+        "--",
+        "jq",
+    ],
+    &[
+        "-y",
+        "-c",
+        "/tmp/apt.conf",
+        "--no-install-recommends",
+        "--no-remove",
+        "install",
+        "--",
+        "jq",
+    ],
+    &[
+        "-y",
+        "--no-install-recommends",
+        "--no-remove",
+        "--option=Dir::Etc=/tmp",
+        "install",
+        "--",
+        "jq",
+    ],
+    &[
+        "-y",
+        "--install-recommends",
+        "--no-remove",
+        "install",
+        "--",
+        "jq",
+    ],
+    &[
+        "-y",
+        "--no-install",
+        "recommends",
+        "--no-remove",
+        "install",
+        "--",
+        "jq",
+    ],
+    &["-y", "--no-install-recommends", "install", "--", "jq"],
+    &[
+        "-y",
+        "--no-install-recommends",
+        "--no-remove",
+        "install",
+        "jq",
+    ],
+    &[
+        "-y",
+        "--no-install-recommends",
+        "--no-remove",
+        "remove",
+        "--",
+        "jq",
+    ],
+    &[
+        "-y",
+        "--no-install-recommends",
+        "--no-remove",
+        "changelog",
+        "--",
+        "jq",
+    ],
+    &[
+        "--no-install-recommends",
+        "--no-remove",
+        "install",
+        "--",
+        "jq",
+    ],
+];
+
+#[test]
+fn packages_pack_denies_unlisted_packages_and_apt_option_injection() {
+    const HEAD: [&str; 6] = [
+        "/usr/bin/apt",
+        "-y",
+        "--no-install-recommends",
+        "--no-remove",
+        "install",
+        "--",
+    ];
+    let mut near_misses: Vec<Vec<&str>> = PACKAGE_TAIL_MISSES
+        .iter()
+        .map(|tail| HEAD.iter().chain(tail.iter()).copied().collect())
+        .collect();
+    for argv in PACKAGE_ARGV_MISSES {
+        near_misses.push(
+            std::iter::once("/usr/bin/apt")
+                .chain(argv.iter().copied())
+                .collect(),
+        );
+    }
+    let other_program = std::iter::once("/usr/bin/apt-get")
+        .chain(HEAD.iter().skip(1).copied())
+        .chain(["jq"])
+        .collect();
+    near_misses.push(other_program);
+    for argv in &near_misses {
+        for caller in [codex(), human()] {
+            let decision = pack_decision("packages", &caller, argv);
+            assert_eq!(decision.verdict, Verdict::Deny, "{argv:?}");
+            assert_eq!(decision.harness_grant, None, "{argv:?}");
+        }
+    }
 }

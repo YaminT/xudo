@@ -1,0 +1,93 @@
+# EXAMPLE starter pack. Review from a directory the operator owns.
+# Enrol codex first, then preview and read the complete effects and waivers:
+#   xudo rules add --allow-waivers pack-packages.toml
+#   sudo xudo rules add --allow-waivers --reviewed <sha256> pack-packages.toml
+# Nothing runs passwordless until root runs `xudo install --agent-path`.
+# Broad human-only rules that overlap with these actions withhold the harness
+# grant; QUICKSTART.md explains how to replace those rules on a fresh host.
+
+[pack]
+name = "packages"
+version = "1.0.0"
+for = ["codex"]
+
+# Packages and their dependency maintainer scripts run as root. Review the
+# configured root-owned repositories and dependency effects before granting.
+[[action]]
+id = "pack.packages.install"
+tier = "pkg-install"
+exe = "/usr/bin/apt"
+outcome = "allow"
+gtfobins-waiver = "apt shell hooks, pager escapes and local package installs: the only verb is install with -y, --no-install-recommends and --no-remove before --; only ripgrep and jq are operands, no options or paths, while trusted repository maintainer scripts still run as root"
+args = [
+  { name = "assume-yes", matcher = { literal = "-y" } },
+  { name = "no-recommends", matcher = { literal = "--no-install-recommends" } },
+  { name = "no-remove", matcher = { literal = "--no-remove" } },
+  { name = "verb", matcher = { literal = "install" } },
+  { name = "separator", matcher = { literal = "--" } },
+  { name = "package", matcher = { one-of = ["ripgrep", "jq"] }, repeat = { between = { min = 1, max = 2 } } },
+]
+
+[[test]]
+argv = ["/usr/bin/apt", "-y", "--no-install-recommends", "--no-remove", "install", "--", "ripgrep"]
+expect = "allow"
+action = "pack.packages.install"
+
+[[test]]
+argv = ["/usr/bin/apt", "-y", "--no-install-recommends", "--no-remove", "install", "--", "ripgrep", "jq"]
+expect = "allow"
+action = "pack.packages.install"
+
+[[test]]
+argv = ["/usr/bin/apt", "-y", "--no-install-recommends", "--no-remove", "install", "--", "curl"]
+expect = "deny"
+action = "pack.packages.install"
+reason = "near miss: enumerated packages and exact options only"
+
+[[test]]
+argv = ["/usr/bin/apt", "-y", "--no-install-recommends", "--no-remove", "install", "--", "ripgrep", "--reinstall"]
+expect = "deny"
+action = "pack.packages.install"
+reason = "near miss: enumerated packages and exact options only"
+
+[[test]]
+argv = ["/usr/bin/apt", "-y", "--no-install-recommends", "--no-remove", "install", "--", "-oDPkg::Pre-Invoke::=/bin/sh"]
+expect = "deny"
+action = "pack.packages.install"
+reason = "near miss: enumerated packages and exact options only"
+
+[[test]]
+argv = ["/usr/bin/apt", "-o", "DPkg::Pre-Invoke::=/bin/sh", "-y", "--no-install-recommends", "--no-remove", "install", "--", "ripgrep"]
+expect = "deny"
+action = "pack.packages.install"
+reason = "near miss: enumerated packages and exact options only"
+
+[[test]]
+argv = ["/usr/bin/apt", "-y", "--no-install-recommends", "--no-remove", "install", "--", "./local.deb"]
+expect = "deny"
+action = "pack.packages.install"
+reason = "near miss: enumerated packages and exact options only"
+
+[[test]]
+argv = ["/usr/bin/apt", "-y", "--no-install-recommends", "--no-remove", "install", "--", "ripgrep-"]
+expect = "deny"
+action = "pack.packages.install"
+reason = "near miss: enumerated packages and exact options only"
+
+[[test]]
+argv = ["/usr/bin/apt", "-y", "--no-install", "recommends", "--no-remove", "install", "--", "ripgrep"]
+expect = "deny"
+action = "pack.packages.install"
+reason = "near miss: enumerated packages and exact options only"
+
+[[test]]
+argv = ["/usr/bin/apt", "-y", "--no-install-recommends", "install", "--", "ripgrep"]
+expect = "deny"
+action = "pack.packages.install"
+reason = "near miss: enumerated packages and exact options only"
+
+[[test]]
+argv = ["/usr/bin/apt", "-y", "--no-install-recommends", "--no-remove", "install", "ripgrep"]
+expect = "deny"
+action = "pack.packages.install"
+reason = "near miss: enumerated packages and exact options only"

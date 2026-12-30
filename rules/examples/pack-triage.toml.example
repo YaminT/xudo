@@ -1,0 +1,101 @@
+# EXAMPLE starter pack. Review from a directory the operator owns.
+# Enrol codex first, then preview and read the complete effects and waivers:
+#   xudo rules add --allow-waivers pack-triage.toml
+#   sudo xudo rules add --allow-waivers --reviewed <sha256> pack-triage.toml
+# Nothing runs passwordless until root runs `xudo install --agent-path`.
+# Broad human-only rules that overlap with these actions withhold the harness
+# grant; QUICKSTART.md explains how to replace those rules on a fresh host.
+
+[pack]
+name = "triage"
+version = "1.0.0"
+for = ["codex"]
+
+# Logs may contain secrets; ss exposes host-wide process and network metadata.
+[[action]]
+id = "pack.triage.logs"
+tier = "diag-read"
+exe = "/usr/bin/journalctl"
+outcome = "allow"
+gtfobins-waiver = "pager escape and arbitrary journal file reads: --no-pager is mandatory, only example-web.service is named and -n is mandatory with a 1 to 200 bound; no file, directory, pager, rotation or vacuum option can occupy any position"
+args = [
+  { name = "no-pager", matcher = { literal = "--no-pager" } },
+  { name = "unit-flag", matcher = { literal = "-u" } },
+  { name = "unit", matcher = { literal = "example-web.service" } },
+  { name = "lines-flag", matcher = { literal = "-n" } },
+  { name = "lines", matcher = { int-range = { lo = 1, hi = 200 } } },
+]
+
+[[action]]
+id = "pack.triage.listeners"
+tier = "diag-read"
+exe = "/usr/bin/ss"
+outcome = "allow"
+gtfobins-waiver = "arbitrary file reads through ss filter options: the complete argument vector is the single literal -tulpnH; no -F, --filter, other file operand or extra option is representable, and the gate constructs a clean environment"
+args = [{ name = "flags", matcher = { literal = "-tulpnH" } }]
+
+[[test]]
+argv = ["/usr/bin/journalctl", "--no-pager", "-u", "example-web.service", "-n", "100"]
+expect = "allow"
+action = "pack.triage.logs"
+
+[[test]]
+argv = ["/usr/bin/ss", "-tulpnH"]
+expect = "allow"
+action = "pack.triage.listeners"
+
+[[test]]
+argv = ["/usr/bin/journalctl", "--no-pager", "-u", "example-web.service", "-n", "201"]
+expect = "deny"
+action = "pack.triage.logs"
+
+[[test]]
+argv = ["/usr/bin/ss", "-tulpnH", "-F", "/etc/shadow"]
+expect = "deny"
+action = "pack.triage.listeners"
+
+[[test]]
+argv = ["/usr/bin/journalctl", "--no-pager", "-u", "example-web.service", "-n", "100", "--rotate"]
+expect = "deny"
+reason = "near miss: fixed flags, named unit and bounded lines only"
+
+[[test]]
+argv = ["/usr/bin/journalctl", "--no-pager", "-u", "ssh.service", "-n", "100"]
+expect = "deny"
+reason = "near miss: fixed flags, named unit and bounded lines only"
+
+[[test]]
+argv = ["/usr/bin/journalctl", "--no-pager", "-u", "example-web.service", "-n", "0"]
+expect = "deny"
+reason = "near miss: fixed flags, named unit and bounded lines only"
+
+[[test]]
+argv = ["/usr/bin/journalctl", "--no-pager", "-u", "example-web.service", "-n", "01"]
+expect = "deny"
+reason = "near miss: fixed flags, named unit and bounded lines only"
+
+[[test]]
+argv = ["/usr/bin/journalctl", "--no-pager", "-u", "example-web.service"]
+expect = "deny"
+reason = "near miss: fixed flags, named unit and bounded lines only"
+
+[[test]]
+argv = ["/usr/bin/journalctl", "--no", "pager", "-u", "example-web.service", "-n", "100"]
+expect = "deny"
+reason = "near miss: fixed flags, named unit and bounded lines only"
+
+[[test]]
+argv = ["/usr/bin/ss", "-t", "-u", "-l", "-p", "-n", "-H"]
+expect = "deny"
+reason = "near miss: fixed flags, named unit and bounded lines only"
+
+[[test]]
+argv = ["/usr/bin/ss", "-tulpnH", "--extra"]
+expect = "deny"
+action = "pack.triage.listeners"
+
+[[test]]
+argv = ["/usr/bin/ss", "-tulpn"]
+expect = "deny"
+action = "pack.triage.listeners"
+reason = "near miss: the full flags token must match byte for byte"

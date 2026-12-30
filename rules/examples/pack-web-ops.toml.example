@@ -4,12 +4,13 @@
 # for and fills the `harness` of every action below; an action may narrow it,
 # never widen it. Review what it changes, then install it through sudo:
 #
-#   xudo rules add pack-web-ops.toml          # checks, prints the diff and a sha256
-#   sudo xudo rules add --reviewed <sha256> pack-web-ops.toml
+#   xudo rules add --allow-waivers pack-web-ops.toml          # checks, prints the diff and a sha256
+#   sudo xudo rules add --allow-waivers --reviewed <sha256> pack-web-ops.toml
 #
 # It grants nothing until the harness `codex` is enrolled (`xudo agent enrol`),
-# and the passwordless gate is not armed in this release: until it is, codex
-# still asks for the sudo password like everyone else.
+# and root explicitly runs `xudo install --agent-path` on sudo or sudo-rs.
+# Without that opt-in, its passwordless request is refused, never prompted.
+# Review the unit executable, configuration and hooks: a restart trusts them.
 
 [pack]
 name = "web-ops"
@@ -26,6 +27,19 @@ args = [
   { name = "no-pager", matcher = { literal = "--no-pager" } },
   { name = "no-ask", matcher = { literal = "--no-ask-password" } },
   { name = "verb", matcher = { literal = "restart" } },
+  { name = "unit", matcher = { one-of = ["example-web.service"] } },
+]
+
+[[action]]
+id = "pack.web.stop"
+tier = "svc-control"
+exe = "/usr/bin/systemctl"
+outcome = "ask-human"
+gtfobins-waiver = "pager and unit-file shell escapes via systemctl: the rule pins --no-pager and --no-ask-password, the verb stop and the single unit example-web.service, so no pager, no editor and no caller-written unit file is reachable through these operands"
+args = [
+  { name = "no-pager", matcher = { literal = "--no-pager" } },
+  { name = "no-ask", matcher = { literal = "--no-ask-password" } },
+  { name = "verb", matcher = { literal = "stop" } },
   { name = "unit", matcher = { one-of = ["example-web.service"] } },
 ]
 
@@ -57,8 +71,19 @@ argv = [
   "/usr/bin/systemctl",
   "--no-pager",
   "--no-ask-password",
-  "stop",
+  "enable",
   "example-web.service",
 ]
 expect = "deny"
-reason = "only restart is in the pack"
+reason = "unit-definition changes are not in the pack"
+
+# Human tests exercise the password path; the agent stop queues in ido.
+[[test]]
+argv = ["/usr/bin/systemctl", "--no-pager", "--no-ask-password", "stop", "example-web.service"]
+expect = "allow"
+action = "pack.web.stop"
+
+[[test]]
+argv = ["/usr/bin/systemctl", "--no-pager", "--no-ask-password", "stop", "ssh.service"]
+expect = "deny"
+action = "pack.web.stop"
