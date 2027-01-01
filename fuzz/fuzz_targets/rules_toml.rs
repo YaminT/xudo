@@ -9,8 +9,8 @@
 
 use libfuzzer_sys::fuzz_target;
 use xudo_policy::{
-    engine::Settings, evaluate_command, fuzz_check::witnesses, load_rule_files, run_tests, Arg,
-    CallerFacts, Classification, DenialCode, RuleFile, RuleSet, Verdict,
+    Arg, Argv, CallerFacts, Classification, DenialCode, Expectation, RuleFile, RuleSet, Verdict,
+    engine::Settings, evaluate_command, fuzz_check::witnesses, load_rule_files, run_tests,
 };
 
 fuzz_target!(|data: &[u8]| {
@@ -55,6 +55,45 @@ fuzz_target!(|data: &[u8]| {
             test.source.file, "fuzz.toml",
             "a test set its own provenance"
         );
+    }
+
+    // A harness test reads the engine, not a copy: it passes as `allow` only
+    // when the broker's own predicate grants, and only to a listed harness.
+    for (test, result) in tests.iter().zip(&results) {
+        let (Some(label), Some((program, operands))) =
+            (test.caller.harness(), test.argv.split_first())
+        else {
+            continue;
+        };
+        let facts = CallerFacts::new(
+            Classification::EnrolledAgent {
+                agent_id: label.to_owned(),
+                session_id: "fuzz".to_owned(),
+                declared_yolo: false,
+            },
+            1000,
+        );
+        let argv = Argv::new(operands.iter().map(String::as_str).collect::<Vec<_>>());
+        let decision = evaluate_command(
+            &set,
+            &facts,
+            &Arg::from(program.as_str()),
+            &argv,
+            Settings::default(),
+        );
+        if result.outcome.passed() && test.expect == Expectation::Allow {
+            assert!(
+                decision.grants_harness(),
+                "a harness test passed without a grant"
+            );
+        }
+        if decision.grants_harness() {
+            let granted = decision.action.as_ref().and_then(|id| set.get(id));
+            assert!(
+                granted.is_some_and(|a| a.harness.iter().any(|h| h == label)),
+                "a grant to a harness its rule does not list"
+            );
+        }
     }
 
     // Anything that loaded must satisfy every invariant the validator claims.

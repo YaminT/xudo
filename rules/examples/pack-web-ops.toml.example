@@ -87,3 +87,28 @@ action = "pack.web.stop"
 argv = ["/usr/bin/systemctl", "--no-pager", "--no-ask-password", "stop", "ssh.service"]
 expect = "deny"
 action = "pack.web.stop"
+
+# The agent path, decided for the enrolled harness as the broker decides it.
+[[test]]
+argv = ["/usr/bin/systemctl", "--no-pager", "--no-ask-password", "restart", "example-web.service"]
+expect = "allow"
+action = "pack.web.restart"
+as = "harness:codex"
+
+[[test]]
+argv = ["/usr/bin/systemctl", "--no-pager", "--no-ask-password", "stop", "example-web.service"]
+expect = "ask-human"
+action = "pack.web.stop"
+as = "harness:codex"
+
+[[test]]
+argv = ["/usr/bin/systemctl", "--no-pager", "--no-ask-password", "restart", "ssh.service"]
+expect = "deny"
+as = "harness:codex"
+reason = "near miss: the harness gets only the listed unit"
+
+[[test]]
+argv = ["/usr/bin/systemctl", "--no-pager", "--no-ask-password", "restart", "example-web.service"]
+expect = "deny"
+as = "harness:ci"
+reason = "a harness the pack is not for takes the human path, where it has no password"

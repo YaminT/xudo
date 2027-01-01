@@ -1,0 +1,31 @@
+[[action]]
+id = "t.restart"
+tier = "svc-control"
+exe = "/usr/sbin/tool"
+harness = ["codex"]
+outcome = "allow"
+args = [{ name = "verb", matcher = { literal = "restart" } }]
+
+[[action]]
+id = "t.reload"
+tier = "svc-control"
+exe = "/usr/sbin/tool"
+harness = ["codex"]
+outcome = "ask-human"
+args = [{ name = "verb", matcher = { literal = "reload" } }]
+
+[[test]]
+argv = ["/usr/sbin/tool", "restart"]
+expect = "allow"
+action = "t.restart"
+as = "harness:codex"
+
+[[test]]
+argv = ["/usr/sbin/tool", "reload"]
+expect = "ask-human"
+as = "harness:codex"
+
+[[test]]
+argv = ["/usr/sbin/tool", "restart"]
+expect = "deny"
+as = "harness:ci"

@@ -1604,6 +1604,7 @@ harness = [\"codex\"]
             expect,
             action: pin.map(ActionId::new),
             deny_rule: None,
+            caller: crate::rule_test::TestCaller::Human,
             reason: None,
             source: Source::new("t.toml", 1),
         }

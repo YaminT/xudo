@@ -430,6 +430,21 @@ impl Decision {
         }
     }
 
+    /// Whether this lets the harness it was made for run without a password:
+    /// a plain allow whose grant is the action it cites. The broker mints for
+    /// `-nopass` on this, and a harness `[[test]]` reads `allow` from it.
+    pub fn grants_harness(&self) -> bool {
+        self.verdict == Verdict::Allow
+            && self.harness_grant.is_some()
+            && self.harness_grant == self.action
+    }
+
+    /// Whether this sends the request to the reviewer queue. The broker queues
+    /// on this, and a harness `[[test]]` reads `ask-human` from it.
+    pub fn queues_for_review(&self) -> bool {
+        self.denial == Some(DenialCode::AskHuman)
+    }
+
     /// Records which program this decision was about.
     #[must_use]
     pub fn about_program(mut self, exe: impl Into<String>) -> Self {

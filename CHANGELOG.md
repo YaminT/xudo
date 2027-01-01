@@ -3,6 +3,23 @@
 All notable changes to xudo are documented here. This project follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Added
+
+- A `[[test]]` table may name `as = "harness:<label>"` and expect `allow`,
+  `deny` or `ask-human`: it is decided for that verified harness through the
+  engine call the broker makes and read with the broker's own predicates, so
+  the agent path is testable in a rule file. A harness the rule does not list
+  is `deny`; `confirm` on a harness test, or `ask-human` on a human one, is a
+  test error. `xudo check` names the harness in a failed test and exits 22
+  (`a_harness_test_for_an_unlisted_harness_is_denied`,
+  `a_harness_test_cannot_flip_a_deny_rule_to_allow`,
+  `a_test_outcome_ask_human_matches_the_engine_not_a_copy`,
+  `check_reports_the_harness_in_a_failed_test`). A test without `as` is
+  decided exactly as before (`a_human_test_is_unchanged`). The shipped rule
+  files and the three starter packs carry harness tests.
+
 ## 0.1.0-beta.4 - 2026-12-27
 
 0.1.0-beta.3 was never tagged or published; its notes below apply to beta.4

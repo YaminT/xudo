@@ -3802,6 +3802,73 @@ args = [{ name = "path", matcher = { path-under = { prefix = "/tmp" } } }]
         let _ = std::fs::remove_dir_all(root);
     }
 
+    const HARNESS_TESTED: &str = r#"
+[[action]]
+id = "xudo.harness.ok"
+tier = "diag-read"
+exe = "/usr/bin/xudo-demo"
+harness = ["codex"]
+outcome = "allow"
+args = [{ name = "verb", matcher = { literal = "status" } }]
+
+[[test]]
+argv = ["/usr/bin/xudo-demo", "status"]
+expect = "allow"
+action = "xudo.harness.ok"
+as = "harness:codex"
+
+[[test]]
+argv = ["/usr/bin/xudo-demo", "stop"]
+expect = "deny"
+action = "xudo.harness.ok"
+as = "harness:codex"
+
+[[test]]
+argv = ["/usr/bin/xudo-demo", "status"]
+expect = "deny"
+as = "harness:ci"
+"#;
+
+    #[test]
+    fn check_reports_the_harness_in_a_failed_test() {
+        let (fixture, root) = harness_fixture("cli-check-harness-tests-pass", HARNESS_TESTED);
+        let (code, out, err) = fixture.run(&["check"]);
+        assert_eq!(code, ExitCode::Delegated, "{out}{err}");
+        assert!(
+            out.contains("tests: 3 passed, 0 failed (3 as a harness)"),
+            "{out}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+
+        // `ci` is listed on no rule: a harness test expecting a grant for it
+        // fails, names the harness, and says it went to the human path.
+        let failing = format!(
+            "{HARNESS_TESTED}\n[[test]]\nargv = [\"/usr/bin/xudo-demo\", \"status\"]\nexpect = \"allow\"\nas = \"harness:ci\"\n\n[[test]]\nargv = [\"/usr/bin/xudo-demo\", \"status\"]\nexpect = \"ask-human\"\nas = \"harness:codex\"\n\n[[test]]\nargv = [\"/usr/bin/xudo-demo\", \"status\"]\nexpect = \"confirm\"\nas = \"harness:codex\"\n"
+        );
+        let (fixture, root) = harness_fixture("cli-check-harness-tests-fail", &failing);
+        let (code, out, err) = fixture.run(&["check"]);
+        assert_eq!(code, ExitCode::TestFailure, "{out}{err}");
+        assert_eq!(code.as_i32(), 22);
+        insta::assert_snapshot!("check_failing_harness_test_human", out);
+        let (code, json, _) = fixture.run(&["--output", "json", "check"]);
+        assert_eq!(code.as_i32(), 22);
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let results = parsed["tests"]["results"].as_array().unwrap();
+        assert_eq!(results[3]["as"], "harness:ci");
+        assert_eq!(results[3]["actual"], "deny");
+        assert_eq!(results[3]["denial"], serde_json::Value::Null);
+        assert_eq!(results[4]["as"], "harness:codex");
+        assert_eq!(results[4]["actual"], "allow");
+        assert_eq!(results[5]["error"], "outcome-not-for-caller");
+        let _ = std::fs::remove_dir_all(root);
+
+        // A human test's record carries no `as`, as before.
+        let fx = closed_fixture("cli-check-human-no-as").write("20-tests.toml", PASSING_TEST);
+        let (_, json, _) = fx.run(&["--output", "json", "check"]);
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(parsed["tests"]["results"][0].get("as").is_none(), "{json}");
+    }
+
     #[test]
     fn check_reports_a_missing_near_miss_as_a_lint_error() {
         let (fixture, root) = harness_fixture(

@@ -91,3 +91,22 @@ argv = ["/usr/bin/apt", "-y", "--no-install-recommends", "--no-remove", "install
 expect = "deny"
 action = "pack.packages.install"
 reason = "near miss: enumerated packages and exact options only"
+
+# The agent path, decided for the enrolled harness as the broker decides it.
+[[test]]
+argv = ["/usr/bin/apt", "-y", "--no-install-recommends", "--no-remove", "install", "--", "jq"]
+expect = "allow"
+action = "pack.packages.install"
+as = "harness:codex"
+
+[[test]]
+argv = ["/usr/bin/apt", "-y", "--no-install-recommends", "--no-remove", "install", "--", "curl"]
+expect = "deny"
+as = "harness:codex"
+reason = "near miss: the harness gets only the listed packages"
+
+[[test]]
+argv = ["/usr/bin/apt", "-y", "--no-install-recommends", "--no-remove", "install", "--", "jq"]
+expect = "deny"
+as = "harness:ci"
+reason = "a harness the pack is not for takes the human path, where it has no password"

@@ -226,9 +226,12 @@ fn changelog_starts_with_the_current_shipped_version() {
                 .map(str::to_owned)
         })
         .unwrap();
+    // An `Unreleased` section may sit on top; the first versioned heading is
+    // still the shipped version.
     let headings: Vec<_> = changelog
         .lines()
         .filter(|line| line.starts_with("## "))
+        .skip_while(|line| *line == "## Unreleased")
         .collect();
     assert_eq!(
         headings.first().copied(),

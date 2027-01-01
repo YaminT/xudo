@@ -130,7 +130,7 @@ fn shipped_rule_tests_pass() {
     // purpose, so a file that silently lost its tests cannot pass.
     assert_eq!(
         tests.len(),
-        33,
+        38,
         "the shipped test count changed: update this"
     );
     let results = xudo_policy::run_tests(&rules, &tests, &human(), Settings::default());
@@ -2463,6 +2463,62 @@ fn pack_decision(pack: &str, caller: &CallerFacts, argv: &[&str]) -> xudo_policy
         &Argv::new(operands.to_vec()),
         Settings::default(),
     )
+}
+
+/// Every pack tests its agent path as the broker decides it: each action is
+/// asked as a harness it is for and gets its outcome, and a harness it is not
+/// for is refused. Every shipped file's harness test is a refusal, because no
+/// shipped rule names a harness.
+#[test]
+fn every_pack_tests_its_agent_path_and_shipped_rules_grant_no_harness() {
+    use xudo_policy::{Expectation, Outcome, TestCaller};
+    let packs = STARTER_PACKS
+        .iter()
+        .copied()
+        .chain([("web-ops", PACK_EXAMPLE)]);
+    for (name, text) in packs {
+        let parsed = RuleSet::parse_file(&format!("pack-{name}.toml"), text).unwrap();
+        let header = parsed.pack.unwrap();
+        let results =
+            xudo_policy::run_tests(&parsed.rules, &parsed.tests, &human(), Settings::default());
+        assert!(
+            results.iter().all(|r| r.outcome.passed()),
+            "{name}: {results:?}"
+        );
+        for action in parsed.rules.actions() {
+            let want = if action.outcome == Outcome::AskHuman {
+                Expectation::AskHuman
+            } else {
+                Expectation::Allow
+            };
+            assert!(
+                parsed
+                    .tests
+                    .iter()
+                    .any(|t| t.action.as_ref() == Some(&action.id)
+                        && t.expect == want
+                        && t.caller
+                            .harness()
+                            .is_some_and(|l| action.harness.iter().any(|h| h == l))),
+                "{name}: no harness test for {}",
+                action.id
+            );
+        }
+        assert!(
+            parsed.tests.iter().any(|t| t.expect == Expectation::Deny
+                && t.caller
+                    .harness()
+                    .is_some_and(|l| !header.harnesses.iter().any(|h| h == l))),
+            "{name}: no test for a harness the pack is not for"
+        );
+    }
+    let (_, tests) = load_all_with_tests();
+    let harness: Vec<_> = tests
+        .iter()
+        .filter(|t| t.caller != TestCaller::Human)
+        .collect();
+    assert_eq!(harness.len(), 5);
+    assert!(harness.iter().all(|t| t.expect == Expectation::Deny));
 }
 
 #[test]
