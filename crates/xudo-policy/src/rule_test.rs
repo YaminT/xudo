@@ -34,9 +34,10 @@
 //!
 //! `as = "harness:<label>"` asks as the verified harness `<label>`: the facts
 //! the broker would hold for a live scope whose registry entry names that
-//! label. They are built here, inside the runner, and never leave it; nothing
-//! public constructs them, and the broker still derives its own from the
-//! kernel. A harness test is asked as the broker asks, [`evaluate_command`]
+//! label. They are built here, inside the runner, and never leave it: only the
+//! outcome is returned. They are not kernel-attested (any crate can build
+//! facts), and a test table never authorizes a broker request: the broker
+//! derives its own facts from the kernel. A harness test is asked as the broker asks, [`evaluate_command`]
 //! on the command alone, and `action` then names the action the decision must
 //! cite. Its outcome is read with the broker's own predicates:
 //! [`Decision::grants_harness`] is `allow`, [`Decision::queues_for_review`] is
@@ -145,7 +146,7 @@ impl TryFrom<String> for TestCaller {
                 Ok(Self::Harness(label.to_owned()))
             }
             _ => Err(format!(
-                "as = {text:?} is neither \"human\" nor \"harness:<label>\" with a label of [a-z0-9-]{{1,32}}"
+                "as = {text:?} is neither \"human\" nor \"harness:<label>\" with a label of [a-z][a-z0-9-]{{0,31}}"
             )),
         }
     }
